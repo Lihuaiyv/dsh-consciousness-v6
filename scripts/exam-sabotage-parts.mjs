@@ -599,6 +599,15 @@ const CASES = [
     importFrom: "'../src/modules/browse.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '记忆模糊：29 天也开始糊（30 天门槛失效）',
+    impl: 'src/modules/memory_fade.js',
+    exam: 'test/memory-fade.test.mjs',
+    from: '  if (d < 30) return 0',
+    to: '  if (d < 0) return 0',
+    importFrom: "'../src/modules/memory_fade.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0

@@ -1224,6 +1224,25 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-浏览需求.md，打假里浏览需求那条拿掉。两个文件别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'fade',
+    name: '记忆模糊',
+    role: '器官',
+    chain: '链上',
+    judge: '机器',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/memory_fade.js · fadeText',
+    files: ['src/modules/memory_fade.js'],
+    entry: 'fadeLevel / fadeText / shouldFade / rehearseAdjustedAge（src/modules/memory_fade.js）',
+    exam: { file: 'test/memory-fade.test.mjs', score: '63/63', note: '30 天内不糊 / 三档只删不改 / 承诺词不动 / 钉住和立场不糊 / 复习抵年龄但不低于一半，63 道' },
+    assert: '表：无；读：fadeLevel / fadeText / shouldFade；回退：fade-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'fade-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-记忆模糊.md，打假里记忆模糊那条拿掉。memory_fade.js 别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */

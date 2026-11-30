@@ -60,6 +60,7 @@ export const WRITES = Object.freeze({
   residue: [],
   conv: ['conversations'],
   claim: ['memory_claims'],
+  fade: [],
   // 听见 / 出声只搬字节；语音基线记一张一人一行的小表（只存滚动平均，不存音频）。
   voice: ['voice_baseline'],
   // 收信认件 / 画板不写库。微信收信写聊天账本；水位走共享 flags，不在这里声明。
@@ -239,6 +240,11 @@ export const OWNERSHIP = {
     // 主张状态：这条还没做完还算不算。护照只读时间，不改记忆。
     files: ['modules/claim_state.js', 'modules/passport.js'],
     tables: ['memory_claims', 'memory_items', 'agent_params', 'fact_archive', 'memory_timeline', 'diaries', 'fragments', 'episodes'],
+  },
+  fade: {
+    // 记忆模糊：读的时候只删不改。不写库。年龄只认创建时间。
+    files: ['modules/memory_fade.js'],
+    tables: [],
   },
   algo: {
     files: [
