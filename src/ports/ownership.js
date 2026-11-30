@@ -55,6 +55,7 @@ export const WRITES = Object.freeze({
   qq: [],
   views: ['persona_worldview', 'persona_lifeview'],
   search: [],
+  lastline: [],
   // 听见 / 出声只搬字节；语音基线记一张一人一行的小表（只存滚动平均，不存音频）。
   voice: ['voice_baseline'],
   // 收信认件 / 画板不写库。微信收信写聊天账本；水位走共享 flags，不在这里声明。
@@ -209,6 +210,11 @@ export const OWNERSHIP = {
     // 检索工具：模型主动再查一次。向量默认停，开关在 vector_switch。不写库。
     files: ['modules/recall_tool.js', 'modules/vector_switch.js'],
     tables: ['memory_items', 'fragments', 'memory_provenance', 'flags'],
+  },
+  lastline: {
+    // 上一句：把对方和自己刚说的压成短话。只追加 events，不改原话。
+    files: ['modules/last_sentence.js'],
+    tables: ['events'],
   },
   algo: {
     files: [

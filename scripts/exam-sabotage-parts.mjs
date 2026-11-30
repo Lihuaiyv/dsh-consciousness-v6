@@ -527,6 +527,15 @@ const CASES = [
     importFrom: "'../src/modules/heartnote.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '上一句：太短也收下（短句门失效）',
+    impl: 'src/modules/last_sentence.js',
+    exam: 'test/presence-summary.test.mjs',
+    from: '  if (n < 4) return { ok: false, reason: \'short\' }',
+    to: '  if (false) return { ok: false, reason: \'short\' }',
+    importFrom: "'../src/modules/last_sentence.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0

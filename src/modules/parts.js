@@ -1066,6 +1066,25 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-心事匣.md，打假里心事匣那条拿掉。heartnote.js 别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'lastline',
+    name: '上一句',
+    role: '器官',
+    chain: '链上',
+    judge: '机器',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/last_sentence.js · validateLastSentence',
+    files: ['src/modules/last_sentence.js'],
+    entry: 'validateLastSentence / parsePair / recordLastSentence / lastSentenceOf / recentDialoguePairs（src/modules/last_sentence.js）',
+    exam: { file: 'test/presence-summary.test.mjs', score: '56/56', note: '空的太短带省略号不收 / 有摘要就用摘要 / 一轮压两句 / 同一轮只写一条 / 只取本会话六轮，56 道' },
+    assert: '表：events；读：validateLastSentence / recordLastSentence / lastSentenceOf；回退：lastline-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'lastline-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-上一句.md，打假里上一句那条拿掉。last_sentence.js 别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */
