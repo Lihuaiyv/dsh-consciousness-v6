@@ -563,6 +563,15 @@ const CASES = [
     importFrom: "'../src/modules/emotion_event.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '关系抽取：小区也当人（停用词少一个）',
+    impl: 'src/modules/relations_extract.js',
+    exam: 'test/relations-read.test.mjs',
+    from: '  \'小时\', \'小心\', \'小区\', \'小事\', \'小声\', \'小米\', \'小说\', \'小组\', \'小数\', \'小孩\', \'小伙\',',
+    to: '  \'小时\', \'小心\', \'小事\', \'小声\', \'小米\', \'小说\', \'小组\', \'小数\', \'小孩\', \'小伙\',',
+    importFrom: "'../src/modules/relations_extract.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0

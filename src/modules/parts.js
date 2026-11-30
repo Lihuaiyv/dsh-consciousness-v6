@@ -1142,6 +1142,25 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-情绪事件.md，打假里情绪事件那条拿掉。emotion_event.js 别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'relread',
+    name: '关系抽取',
+    role: '器官',
+    chain: '链上',
+    judge: '混合',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/relations_extract.js · hasPersonSignal',
+    files: ['src/modules/relations_extract.js'],
+    entry: 'hasPersonSignal / enqueueRelationRead / tickRelationRead / applyRead（src/modules/relations_extract.js）',
+    exam: { file: 'test/relations-read.test.mjs', score: '28/28', note: '小区小时不是人 / 有人的话才入队 / 模型读出的人落账 / 坏 JSON 也能捞回 / 模型挂了留着重试，28 道' },
+    assert: '表：rel_extract_queue；读：hasPersonSignal / enqueueRelationRead / tickRelationRead；回退：relread-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'relread-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-关系抽取.md，打假里关系抽取那条拿掉。relations_extract.js 别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */

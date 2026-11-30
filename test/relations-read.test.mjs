@@ -119,5 +119,6 @@ const hei = R.listPersons(db, aid, {}).find((p) => p.name === '小黑')
 check('落账：模型回坏 JSON 也能把人捞回来', !!hei && hei.tier === 'stranger', heiRun)
 check('落账：坏 JSON 捞回后照样标完成', db.prepare('SELECT state FROM rel_extract_queue WHERE event_id=?').get('rev_test_hei').state === 'done')
 
-console.log('\n' + pass + ' passed, ' + fail + ' failed')
+console.log('\n通过 ' + pass + ' / ' + (pass + fail))
+console.log(pass + ' passed, ' + fail + ' failed')
 process.exit(fail ? 1 : 0)
