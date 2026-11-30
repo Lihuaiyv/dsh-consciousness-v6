@@ -338,7 +338,7 @@ export const OWNERSHIP = {
     // 三观引擎：L0 只增账本 + 可重建投影 + 判定缓存；claim_purge 只在整 agent 清除的事务里存在
     // chat_turns 只读（用户是否活跃）；flags 存开关 / 预算 / 判定健康 / 快环缓冲 / 注入影子记录
     files: [
-      'api', 'ask_track', 'bridge', 'budget', 'catalog', 'config', 'core', 'deliberate', 'elev', 'errors', 'events', 'explain', 'fast', 'fold',
+      'api', 'ask_track', 'bridge', 'budget', 'catalog', 'config', 'core', 'deliberate', 'draft', 'elev', 'errors', 'events', 'explain', 'fast', 'fold',
       'gates', 'http_chat', 'index', 'inject', 'intake', 'ledger', 'liveness', 'llm', 'machine', 'night', 'open', 'practice',
       'precedent', 'projection', 'purge', 'schema', 'seed', 'sim', 'summary', 'tags', 'templates', 'theta', 'trial', 'ulid', 'verdict',
     ].map((f) => 'modules/sangguan/' + f + '.js').concat(['modules/sangguan/draftstore.js']),

@@ -365,6 +365,42 @@ const CASES = [
     importFrom: "'../src/modules/sangguan/ledger.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '三观环：工程句套上我看重也放行（立场闸失效）',
+    impl: 'src/modules/sangguan/gates.js',
+    exam: 'test/sangguan-loop.test.mjs',
+    from: '  if (STANCE_WORD.test(t)) return tech >= 2 ? \'not_stance\' : null',
+    to: '  if (STANCE_WORD.test(t)) return null',
+    importFrom: "'../src/modules/sangguan/gates.js'",
+    importTo: "'{MUTANT}'",
+  },
+  {
+    name: '自修改：没解锁也放行（第三道闸失效）',
+    impl: 'src/modules/selfmod.js',
+    exam: 'test/exam-selfmod.test.mjs',
+    from: '      if (!unlocked[tokenKey]) {',
+    to: '      if (false) {',
+    importFrom: "'../src/modules/selfmod.js'",
+    importTo: "'{MUTANT}'",
+  },
+  {
+    name: '备份恢复：版本不对也收下（版本门失效）',
+    impl: 'src/modules/ops.js',
+    exam: 'test/exam-backup.test.mjs',
+    from: "  if (manifest.schema_version !== 1) err(400, 'SCHEMA_MISMATCH', 'schema_version 不匹配')",
+    to: "  if (false) err(400, 'SCHEMA_MISMATCH', 'schema_version 不匹配')",
+    importFrom: "'../src/modules/ops.js'",
+    importTo: "'{MUTANT}'",
+  },
+  {
+    name: '待发队列：投过的还能再标投递（只动 pending 失效）',
+    impl: 'src/modules/proactive.js',
+    exam: 'test/proactive-queue.test.mjs',
+    from: "UPDATE proactive SET state='delivered', delivered_at=NULL WHERE id=? AND state='pending'",
+    to: "UPDATE proactive SET state='delivered', delivered_at=NULL WHERE id=?",
+    importFrom: "'../src/modules/proactive.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0
