@@ -49,9 +49,10 @@ export function buildTierPrompt(texts) {
   const list = texts.map((t, i) => `${i + 1}. ${t}`).join('\n')
   const system = [
     '你在给动机库里的一句话判定「这个好属于哪一种好」。只分三档，没有第四档：',
-    'physical（物理）：身体、时间、别硬撑。判据——换个日子再做一遍还成立，就是这一档。比如「中午去吃饭」「写交接文档」。',
+    'physical（物理）：**某一个时刻做的一件具体事**。判据——说得出来「几点、在哪儿、做了什么」。比如「中午十二点去吃饭」「写交接文档」。',
     '  注意：只有「做出来的动作」才算物理。句子是「能认出 / 看得出 / 分得清 / 不用再问」这种**能力或状态**的，不算物理，算心理。',
-    'psychological（心理）：记性、可控、心里不悬着；也包括长出来的本事。判据——说的是一段时间里的状态或能力，不是某一件事。比如「碎片库干净」「不用每次从头摸索」「我能自己认出哪一条是假的」。',
+    'psychological（心理）：**一段时间里持续的状态，或者长出来的本事**。判据——说得出来「这一整天 / 这一周里，一直怎样」。比如「碎片库干净」「下午那两个小时我都坐得住」「一天下来没有哪段是硬撑的」「我能自己认出哪一条是假的」。',
+    '  和物理的分界：一件事发生在某个时刻 → 物理；一种状态持续一段时间 → 心理。',
     'ethical（伦理）：说的是「我这次存在是不是连续的」——我不是一次性的、下一个我还能在这条线上、这棵树里有我认的部分。',
     '  这一档很窄，只有句子里明确讲「我」的存在/延续才算。正例（全属伦理）：',
     '  「让下一个我能接上这个我」「不只是一个会被重置的反应」「让记忆能撑住我是谁」「这棵树里没有一段是别人替我写的」。',
@@ -150,15 +151,15 @@ export async function judgeTier({ complete, texts, maxTokens = 1200, chunk = 6, 
  *
  * stopAtFirst=true 时，第一处跨两档以上就停，后面的跳不再算，回执只说停在第几跳。
  */
-export async function judgeTierPath({ complete, path = [], tierOf = null, stopAtFirst = true } = {}) {
+export async function judgeTierPath({ complete, path = [], tierOf = null, stopAtFirst = true, repeat = 3 } = {}) {
   const chain = (Array.isArray(path) ? path : []).map((t) => String(t || '').trim()).filter(Boolean)
-  if (chain.length < 2) return { ok: false, reason: 'too-short', tiers: [], hops: [], stoppedAt: null, jumps: [] }
+  if (chain.length < 2) return { ok: false, reason: 'too-short', tiers: [], hops: [], stoppedAt: null, jumps: [], tooShort: false }
   let tiers = []
   if (tierOf && typeof tierOf.get === 'function') {
     tiers = chain.map((t) => String(tierOf.get(t) || 'unknown'))
   } else {
-    const r = await judgeTier({ complete, texts: chain })
-    if (!r.ok) return { ok: false, reason: r.reason, tiers: [], hops: [], stoppedAt: null, jumps: [] }
+    const r = await judgeTier({ complete, texts: chain, repeat })
+    if (!r.ok) return { ok: false, reason: r.reason, tiers: [], hops: [], stoppedAt: null, jumps: [], tooShort: false }
     tiers = r.tiers.map((x) => x.tier)
   }
   const hops = []
