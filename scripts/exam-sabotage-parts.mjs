@@ -572,6 +572,15 @@ const CASES = [
     importFrom: "'../src/modules/relations_extract.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '会话账：谁都认成主人（主人门失效）',
+    impl: 'src/modules/conversations.js',
+    exam: 'test/conversations-p1.test.mjs',
+    from: '  return ownerHandles(db).some((x) => bareHandle(x) === h)',
+    to: '  return true',
+    importFrom: "'../src/modules/conversations.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0

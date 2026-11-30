@@ -1161,6 +1161,25 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-关系抽取.md，打假里关系抽取那条拿掉。relations_extract.js 别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'conv',
+    name: '会话账',
+    role: '器官',
+    chain: '链外',
+    judge: '机器',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/conversations.js · bindConversation',
+    files: ['src/modules/conversations.js'],
+    entry: 'bindConversation / releaseConversation / resolveOrBind / isOwner / ownerHandle（src/modules/conversations.js）',
+    exam: { file: 'test/conversations-p1.test.mjs', score: '19/19', note: '第一次绑定落下 / 第二次沿用 / 两段会话不混 / 没人兜底不留半条 / 主人号可改 / 释放后再绑，19 道' },
+    assert: '表：conversations；读：bindConversation / isOwner / ownerHandle；回退：conv-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'conv-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-会话账.md，打假里会话账那条拿掉。conversations.js 别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */
