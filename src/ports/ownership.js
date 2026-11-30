@@ -26,6 +26,7 @@ export const WRITES = Object.freeze({
   rope: ['axis_rope', 'axis_evidence'],
   selfmod: ['metric_samples', 'persona', 'proposals', 'rule_artifacts', 'rule_versions', 'agent_bindings', 'change_journal', 'inbox_items'],
   motive: ['intent', 'intent_edge', 'plan'],
+  cut: ['events_v2', 'event_members'],
   affect: ['affect_baseline', 'affect_episodes', 'affect_events', 'affect_review', 'affect_samples', 'affect_state', 'affect_trigger', 'affect_user_read', 'affect_v3'],
   feel: ['affect_feel'],
   drive: ['action_log', 'action_ports', 'budgets', 'cooldowns', 'drive_state'],
@@ -264,6 +265,11 @@ export const OWNERSHIP = {
       'events', 'memory_items', 'agent_params', 'persona', 'changes',
       'affect_samples', 'affect_state', 'conflicts', 'proactive',
     ],
+  },
+  cut: {
+    // 现行切事：v4 判缝出件，v2 写入 events_v2。不写冻结的冷热库。
+    files: ['modules/event_cut_v4.js', 'modules/event_split_v2.js'],
+    tables: ['events_v2', 'event_members', 'fragments'],
   },
   motive: {
     // 动机库：计划稿在 plan，落下去的句子在 intent，父子在 intent_edge。向量表 intent_vec 由 intent_vec.js 自己建。

@@ -410,6 +410,15 @@ const CASES = [
     importFrom: "'../src/modules/intent.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '切事：线索只留一个（至少两个失效）',
+    impl: 'src/modules/event_cut_v4.js',
+    exam: 'scripts/check-event-cut-v2.mjs',
+    from: '  if (out.length >= 2) return out.slice(0, 3)',
+    to: '  if (out.length >= 0) return out.slice(0, 1)',
+    importFrom: "'../src/modules/event_cut_v4.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0

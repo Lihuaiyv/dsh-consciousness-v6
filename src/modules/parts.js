@@ -715,6 +715,28 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-动机库.md，打假里动机库那条拿掉。intent*.js 和 motivation.js 别删，计划页还在用。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'cut',
+    name: '切事',
+    role: '器官',
+    chain: '链上',
+    judge: '混合',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/event_cut_v4.js · cutDayV4',
+    files: [
+      'src/modules/event_cut_v4.js',
+      'src/modules/event_split_v2.js',
+    ],
+    entry: 'cutDayV4（src/modules/event_cut_v4.js）；writeEventsV2 / loadRows（src/modules/event_split_v2.js）',
+    exam: { file: 'scripts/check-event-cut-v2.mjs', score: '25/25', note: '假模型切一天 / 成员不重不漏 / 标题不重 / 线索至少两个 / 冷热库不动，25 道' },
+    assert: '表：events_v2 / event_members；读：cutDayV4 / writeEventsV2；回退：cut-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'cut-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-切事.md，打假里切事那条拿掉。event_cut_v4.js / event_split_v2.js 别删，夜里还在切。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */
