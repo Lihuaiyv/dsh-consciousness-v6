@@ -401,6 +401,15 @@ const CASES = [
     importFrom: "'../src/modules/proactive.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '动机库：太短的段也放过（段长门失效）',
+    impl: 'src/modules/intent.js',
+    exam: 'test/intent.test.mjs',
+    from: "    if (n < 4 || n > 60) return { ok: false, reason: 'seg-length:' + (i + 1) }",
+    to: "    if (n < 0 || n > 60) return { ok: false, reason: 'seg-length:' + (i + 1) }",
+    importFrom: "'../src/modules/intent.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0

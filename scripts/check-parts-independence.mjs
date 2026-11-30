@@ -18,7 +18,8 @@ import { OWNERSHIP, WRITES, SHARED, tablesForFile, MAINTENANCE } from '../src/po
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const WRITE_RE = /\b(?:INSERT(?:\s+OR\s+REPLACE)?\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?|ALTER\s+TABLE|DROP\s+TABLE)\s+([a-zA-Z_][a-zA-Z0-9_]*)/gi
-const SKIP = new Set(['select', 'set', 'values', 'where', 'and', 'or', 'on', 'as'])
+// if：`CREATE TABLE IF NOT EXISTS ${表名}` 在表名不是字面量时，会把 IF 认成表名。
+const SKIP = new Set(['select', 'set', 'values', 'where', 'and', 'or', 'on', 'as', 'if'])
 
 /** 宿主装配：接线和页面，不属于任何零件。零件 files 里出现它们就是登记错了。 */
 const HOST_SHELLS = new Set([

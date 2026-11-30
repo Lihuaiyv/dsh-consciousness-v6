@@ -25,6 +25,7 @@ export const WRITES = Object.freeze({
   // 拔河：拉力池和证据账。性格轴的值仍写在 persona 里，不在这里。
   rope: ['axis_rope', 'axis_evidence'],
   selfmod: ['metric_samples', 'persona', 'proposals', 'rule_artifacts', 'rule_versions', 'agent_bindings', 'change_journal', 'inbox_items'],
+  motive: ['intent', 'intent_edge', 'plan'],
   affect: ['affect_baseline', 'affect_episodes', 'affect_events', 'affect_review', 'affect_samples', 'affect_state', 'affect_trigger', 'affect_user_read', 'affect_v3'],
   feel: ['affect_feel'],
   drive: ['action_log', 'action_ports', 'budgets', 'cooldowns', 'drive_state'],
@@ -263,6 +264,15 @@ export const OWNERSHIP = {
       'events', 'memory_items', 'agent_params', 'persona', 'changes',
       'affect_samples', 'affect_state', 'conflicts', 'proactive',
     ],
+  },
+  motive: {
+    // 动机库：计划稿在 plan，落下去的句子在 intent，父子在 intent_edge。向量表 intent_vec 由 intent_vec.js 自己建。
+    files: [
+      'modules/intent.js', 'modules/intent_branch.js', 'modules/intent_bucket.js', 'modules/intent_causal_judge.js',
+      'modules/intent_gap.js', 'modules/intent_judge.js', 'modules/intent_tier.js', 'modules/intent_vec.js',
+      'modules/motivation.js',
+    ],
+    tables: ['intent', 'intent_edge', 'plan', 'intent_vec', 'events', 'flags'],
   },
   selfmod: {
     files: ['modules/selfmod.js', 'modules/selfmod_store.js', 'modules/artifacts.js', 'modules/metrics.js'],

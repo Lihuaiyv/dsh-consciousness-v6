@@ -686,6 +686,35 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-待发队列.md，打假里待发队列那条拿掉。proactive.js 和 test/proactive-queue.test.mjs 别删，开口还在往这里排。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'motive',
+    name: '动机库',
+    role: '器官',
+    chain: '链上',
+    judge: '混合',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/intent.js · touchPath',
+    files: [
+      'src/modules/intent.js',
+      'src/modules/intent_branch.js',
+      'src/modules/intent_bucket.js',
+      'src/modules/intent_causal_judge.js',
+      'src/modules/intent_gap.js',
+      'src/modules/intent_judge.js',
+      'src/modules/intent_tier.js',
+      'src/modules/intent_vec.js',
+      'src/modules/motivation.js',
+    ],
+    entry: 'verifyPath / touchPath / readIntentLine / ensureIntentSchema（src/modules/intent.js）；submitPlan / rememberMotivationTurn / ensureMotivationSchema（src/modules/motivation.js）',
+    exam: { file: 'test/intent.test.mjs', score: '63/63', note: '空路径拒 / 写版落链 / 收口挂父 / 成环不写 / 读口有链才走，63 道' },
+    assert: '表：intent / intent_edge / plan；读：verifyPath / touchPath / submitPlan；回退：motive-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'motive-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-动机库.md，打假里动机库那条拿掉。intent*.js 和 motivation.js 别删，计划页还在用。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */
