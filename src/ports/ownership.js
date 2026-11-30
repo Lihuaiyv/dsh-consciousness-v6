@@ -54,6 +54,7 @@ export const WRITES = Object.freeze({
   actions: ['action_config'],
   qq: [],
   views: ['persona_worldview', 'persona_lifeview'],
+  search: [],
   // 听见 / 出声只搬字节；语音基线记一张一人一行的小表（只存滚动平均，不存音频）。
   voice: ['voice_baseline'],
   // 收信认件 / 画板不写库。微信收信写聊天账本；水位走共享 flags，不在这里声明。
@@ -203,6 +204,11 @@ export const OWNERSHIP = {
     // 世界与人生：两层从经历里长出来。维数表只读。不读旧的 persona_values。
     files: ['modules/persona_dims.js', 'modules/worldview.js', 'modules/lifeview.js'],
     tables: ['persona_worldview', 'persona_lifeview', 'memory_items', 'rel_person', 'affect_state', 'conflicts', 'diaries', 'drive_state'],
+  },
+  search: {
+    // 检索工具：模型主动再查一次。向量默认停，开关在 vector_switch。不写库。
+    files: ['modules/recall_tool.js', 'modules/vector_switch.js'],
+    tables: ['memory_items', 'fragments', 'memory_provenance', 'flags'],
   },
   algo: {
     files: [

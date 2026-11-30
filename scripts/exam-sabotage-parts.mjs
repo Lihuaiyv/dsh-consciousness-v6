@@ -509,6 +509,15 @@ const CASES = [
     importFrom: "'../src/modules/worldview.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '检索工具：说法不再封顶（四种失效）',
+    impl: 'src/modules/recall_tool.js',
+    exam: 'test/recall-tool.test.mjs',
+    from: 'const MAX_PHRASINGS = 4',
+    to: 'const MAX_PHRASINGS = 40',
+    importFrom: "'../src/modules/recall_tool.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0

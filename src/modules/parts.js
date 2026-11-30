@@ -1025,6 +1025,28 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-世界与人生.md，打假里世界与人生那条拿掉。三个文件别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'search',
+    name: '检索工具',
+    role: '器官',
+    chain: '链上',
+    judge: '机器',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/recall_tool.js · planRecall',
+    files: [
+      'src/modules/recall_tool.js',
+      'src/modules/vector_switch.js',
+    ],
+    entry: 'planRecall / recallTool / renderRecall（src/modules/recall_tool.js）；vectorEnabled（src/modules/vector_switch.js）',
+    exam: { file: 'test/recall-tool.test.mjs', score: '68/68', note: '五层各查各的 / 说法最多四种 / k 有上限 / 旧说法默认不带 / 冷层标出来，68 道' },
+    assert: '表：无；读：planRecall / recallTool / vectorEnabled；回退：search-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'search-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-检索工具.md，打假里检索工具那条拿掉。两个文件别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */
