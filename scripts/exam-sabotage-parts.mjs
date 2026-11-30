@@ -419,6 +419,15 @@ const CASES = [
     importFrom: "'../src/modules/event_cut_v4.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '帧：站队标签改掉（站队没被叫到）',
+    impl: 'src/modules/frame_shadow.js',
+    exam: 'test/frame-chain.test.mjs',
+    from: "label: 'frame:write-assign'",
+    to: "label: 'frame:write-assign-x'",
+    importFrom: "'../src/modules/frame_shadow.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0

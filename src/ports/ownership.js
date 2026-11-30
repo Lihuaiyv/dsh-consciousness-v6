@@ -27,6 +27,7 @@ export const WRITES = Object.freeze({
   selfmod: ['metric_samples', 'persona', 'proposals', 'rule_artifacts', 'rule_versions', 'agent_bindings', 'change_journal', 'inbox_items'],
   motive: ['intent', 'intent_edge', 'plan'],
   cut: ['events_v2', 'event_members'],
+  frame: ['frame_shadow', 'frame_edges'],
   affect: ['affect_baseline', 'affect_episodes', 'affect_events', 'affect_review', 'affect_samples', 'affect_state', 'affect_trigger', 'affect_user_read', 'affect_v3'],
   feel: ['affect_feel'],
   drive: ['action_log', 'action_ports', 'budgets', 'cooldowns', 'drive_state'],
@@ -265,6 +266,14 @@ export const OWNERSHIP = {
       'events', 'memory_items', 'agent_params', 'persona', 'changes',
       'affect_samples', 'affect_state', 'conflicts', 'proactive',
     ],
+  },
+  frame: {
+    // 帧是一件：旧的四道工序（frame.js 及 store/line/chain/compute）和后来的找核写读（frame_shadow / frame_read / chain.js）。
+    files: [
+      'modules/frame.js', 'modules/frame_store.js', 'modules/frame_line.js', 'modules/frame_chain.js', 'modules/frame_compute.js',
+      'modules/frame_shadow.js', 'modules/frame_read.js', 'modules/chain.js',
+    ],
+    tables: ['frame_shadow', 'frame_edges', 'events', 'flags'],
   },
   cut: {
     // 现行切事：v4 判缝出件，v2 写入 events_v2。不写冻结的冷热库。

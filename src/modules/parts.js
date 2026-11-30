@@ -737,6 +737,34 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-切事.md，打假里切事那条拿掉。event_cut_v4.js / event_split_v2.js 别删，夜里还在切。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'frame',
+    name: '帧',
+    role: '器官',
+    chain: '链上',
+    judge: '混合',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/frame_shadow.js · shadowFrame',
+    files: [
+      'src/modules/frame.js',
+      'src/modules/frame_store.js',
+      'src/modules/frame_line.js',
+      'src/modules/frame_chain.js',
+      'src/modules/frame_compute.js',
+      'src/modules/frame_shadow.js',
+      'src/modules/frame_read.js',
+      'src/modules/chain.js',
+    ],
+    entry: 'shadowFrame / ensureTable（src/modules/frame_shadow.js）；buildReadLine（src/modules/frame_read.js）；runChain（src/modules/chain.js）',
+    exam: { file: 'test/frame-chain.test.mjs', score: '38/38', note: '三句落核 / 漏句补判 / 回指合并 / 写表失败不抛 / 重放不翻倍 / 两轮并发，38 道' },
+    assert: '表：events；读：ensureTable / shadowFrame / runChain；回退：frame-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'frame-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-帧.md，打假里帧那条拿掉。frame*.js 和 chain.js 别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */
