@@ -36,7 +36,8 @@ test('只能同档或往上走一步', () => {
 test('提示词把三档判据都写进去了', () => {
   const p = buildTierPrompt(['写交接文档', '碎片库干净'])
   assert.ok(p.system.includes('physical') && p.system.includes('psychological') && p.system.includes('ethical'))
-  assert.ok(p.system.includes('换个日子再做一遍'))
+  assert.ok(p.system.includes('某一个时刻做的一件具体事'))
+  assert.ok(p.system.includes('一段时间里持续的状态'))
   assert.ok(p.text.includes('1. 写交接文档') && p.text.includes('2. 碎片库干净'))
 })
 
