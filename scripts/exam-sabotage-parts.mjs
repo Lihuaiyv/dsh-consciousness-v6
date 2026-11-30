@@ -500,6 +500,15 @@ const CASES = [
     importFrom: "'../src/modules/qq_bridge.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '世界与人生：旧价值观表又把世界观带偏',
+    impl: 'src/modules/worldview.js',
+    exam: 'test/sangguan-vdef-2.test.mjs',
+    from: '        .run(aid, item.key, item.weight, JSON.stringify({ items: item.evidence, habit: item.habit }), out.updated_at)',
+    to: '        .run(aid, item.key, item.weight + (db.prepare(\'SELECT COUNT(*) n FROM persona_values WHERE agent_id=?\').get(aid).n ? 0.2 : 0), JSON.stringify({ items: item.evidence, habit: item.habit }), out.updated_at)',
+    importFrom: "'../src/modules/worldview.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0

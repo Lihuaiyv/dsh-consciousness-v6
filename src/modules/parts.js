@@ -757,7 +757,7 @@ export const PARTS = [
       'src/modules/chain.js',
     ],
     entry: 'shadowFrame / ensureTable（src/modules/frame_shadow.js）；buildReadLine（src/modules/frame_read.js）；runChain（src/modules/chain.js）',
-    exam: { file: 'test/frame-chain.test.mjs', score: '38/38', note: '三句落核 / 漏句补判 / 回指合并 / 写表失败不抛 / 重放不翻倍 / 两轮并发，38 道' },
+    exam: { file: 'test/frame-chain.test.mjs', score: '39/39', note: '三句落核 / 漏句补判 / 回指合并 / 写表失败不抛 / 重放不翻倍 / 两轮并发 / 往后指的父句不算接上，39 道' },
     assert: '表：events；读：ensureTable / shadowFrame / runChain；回退：frame-before-part',
     swaps: [],
     rollback: {
@@ -1000,6 +1000,29 @@ export const PARTS = [
     rollback: {
       pointer: 'qq-before-part',
       note: '回退 = 从零件册删掉本行，删 零件-QQ桥.md，打假里 QQ桥那条拿掉。三个文件别删。别整文件 checkout parts.js。',
+    },
+  },
+  {
+    id: 'views',
+    name: '世界与人生',
+    role: '器官',
+    chain: '链上',
+    judge: '机器',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/worldview.js · growWorldview',
+    files: [
+      'src/modules/persona_dims.js',
+      'src/modules/worldview.js',
+      'src/modules/lifeview.js',
+    ],
+    entry: 'WORLD_DIMS / LIFE_DIMS（src/modules/persona_dims.js）；growWorldview / listWorldviewRich（src/modules/worldview.js）；growLifeview / listLifeviewRich（src/modules/lifeview.js）',
+    exam: { file: 'test/sangguan-vdef-2.test.mjs', score: '2/2', note: '旧价值观表再偏，世界观不变 / 人生观也不变，2 道' },
+    assert: '表：persona_worldview / persona_lifeview；读：growWorldview / growLifeview；回退：views-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'views-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-世界与人生.md，打假里世界与人生那条拿掉。三个文件别删。别整文件 checkout parts.js。',
     },
   },
 ]

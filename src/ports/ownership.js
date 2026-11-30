@@ -53,6 +53,7 @@ export const WRITES = Object.freeze({
   values: [],
   actions: ['action_config'],
   qq: [],
+  views: ['persona_worldview', 'persona_lifeview'],
   // 听见 / 出声只搬字节；语音基线记一张一人一行的小表（只存滚动平均，不存音频）。
   voice: ['voice_baseline'],
   // 收信认件 / 画板不写库。微信收信写聊天账本；水位走共享 flags，不在这里声明。
@@ -197,6 +198,11 @@ export const OWNERSHIP = {
     // QQ 桥：认会话、把 feel/人格挂进这条线、主动那句推回去。只追加 events。
     files: ['modules/qq_bridge.js', 'modules/qq_watch.js', 'modules/qq_push.js'],
     tables: ['conversations', 'fragments', 'bindings', 'proactive', 'agents', 'events'],
+  },
+  views: {
+    // 世界与人生：两层从经历里长出来。维数表只读。不读旧的 persona_values。
+    files: ['modules/persona_dims.js', 'modules/worldview.js', 'modules/lifeview.js'],
+    tables: ['persona_worldview', 'persona_lifeview', 'memory_items', 'rel_person', 'affect_state', 'conflicts', 'diaries', 'drive_state'],
   },
   algo: {
     files: [
