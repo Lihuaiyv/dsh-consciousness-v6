@@ -428,6 +428,15 @@ const CASES = [
     importFrom: "'../src/modules/frame_shadow.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '判断层：谁造成的改了安（by 渗进位置）',
+    impl: 'src/modules/affect_v4_shadow.js',
+    exam: 'scripts/check-affect-cross.mjs',
+    from: '  const delta = deltasOf(judgment)',
+    to: '  const delta = deltasOf(judgment); if (String(judgment && judgment.by) === \'me\') delta.s += 0.2',
+    importFrom: "'../src/modules/affect_v4_shadow.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0

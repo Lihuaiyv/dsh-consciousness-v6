@@ -28,6 +28,7 @@ export const WRITES = Object.freeze({
   motive: ['intent', 'intent_edge', 'plan'],
   cut: ['events_v2', 'event_members'],
   frame: ['frame_shadow', 'frame_edges'],
+  v4: ['affect_v4_shadow', 'affair_rows', 'chain_runs', 'chain_steps'],
   affect: ['affect_baseline', 'affect_episodes', 'affect_events', 'affect_review', 'affect_samples', 'affect_state', 'affect_trigger', 'affect_user_read', 'affect_v3'],
   feel: ['affect_feel'],
   drive: ['action_log', 'action_ports', 'budgets', 'cooldowns', 'drive_state'],
@@ -266,6 +267,14 @@ export const OWNERSHIP = {
       'events', 'memory_items', 'agent_params', 'persona', 'changes',
       'affect_samples', 'affect_state', 'conflicts', 'proactive',
     ],
+  },
+  v4: {
+    // 判断层：三递质的公式、这一轮的判断、链的账、现在的读口。旧的情绪动力（parts/affect）不在这里。
+    files: [
+      'modules/affect_v4_shadow.js', 'modules/affect_chain.js', 'modules/affect_live.js',
+      'algo/affect_v4.js', 'algo/sphere.js', 'algo/lexicon_v4.js', 'algo/grid_pick.js',
+    ],
+    tables: ['affect_v4_shadow', 'affair_rows', 'chain_runs', 'chain_steps', 'events', 'flags'],
   },
   frame: {
     // 帧是一件：旧的四道工序（frame.js 及 store/line/chain/compute）和后来的找核写读（frame_shadow / frame_read / chain.js）。

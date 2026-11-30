@@ -765,6 +765,33 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-帧.md，打假里帧那条拿掉。frame*.js 和 chain.js 别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'v4',
+    name: '判断层',
+    role: '器官',
+    chain: '链上',
+    judge: '混合',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/affect_v4_shadow.js · appraiseTurnNow',
+    files: [
+      'src/modules/affect_v4_shadow.js',
+      'src/modules/affect_chain.js',
+      'src/modules/affect_live.js',
+      'src/algo/affect_v4.js',
+      'src/algo/sphere.js',
+      'src/algo/lexicon_v4.js',
+      'src/algo/grid_pick.js',
+    ],
+    entry: 'appraiseTurnNow / summarizeAffairs（src/modules/affect_v4_shadow.js）；beginRun / step / endRun（src/modules/affect_chain.js）；liveValenceOf（src/modules/affect_live.js）；deltasOf（src/algo/affect_v4.js）',
+    exam: { file: 'scripts/check-affect-cross.mjs', score: '33/33', note: '余温软限幅 / 跨会话起点 / 谁造成的不改安觉欲 / 关掉 cross 回到 0.5，33 道' },
+    assert: '表：affect_v4_shadow / chain_runs / chain_steps；读：appraiseTurnNow / summarizeAffairs / liveValenceOf；回退：v4-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'v4-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-判断层.md，打假里判断层那条拿掉。这些文件别删，这一轮的情绪还在走它们。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */
