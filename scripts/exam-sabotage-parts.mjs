@@ -590,6 +590,15 @@ const CASES = [
     importFrom: "'../src/modules/claim_state.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '浏览需求：一小时不再封顶（30 条失效）',
+    impl: 'src/modules/browse.js',
+    exam: 'test/browse-sensor.test.mjs',
+    from: 'export const MAX_PER_HOUR = 30',
+    to: 'export const MAX_PER_HOUR = 1000',
+    importFrom: "'../src/modules/browse.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0

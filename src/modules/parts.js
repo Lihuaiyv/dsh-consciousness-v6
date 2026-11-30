@@ -1202,6 +1202,28 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-主张状态.md，打假里主张状态那条拿掉。两个文件别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'browse',
+    name: '浏览需求',
+    role: '器官',
+    chain: '链上',
+    judge: '机器',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/browse.js · ingestBrowse',
+    files: [
+      'src/modules/browse.js',
+      'src/modules/proxies.js',
+    ],
+    entry: 'classifyBrowse / ingestBrowse / browseSummary（src/modules/browse.js）；computeNeedProxies（src/modules/proxies.js）',
+    exam: { file: 'test/browse-sensor.test.mjs', score: '24/24', note: '词表打标签 / 单条封顶 / 同址 72 小时去重 / 一小时 30 条 / 关掉不写 / 两套需求数分开，24 道' },
+    assert: '表：browse_items；读：ingestBrowse / browseSummary / computeNeedProxies；回退：browse-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'browse-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-浏览需求.md，打假里浏览需求那条拿掉。两个文件别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */
