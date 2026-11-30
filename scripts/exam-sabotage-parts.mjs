@@ -491,6 +491,15 @@ const CASES = [
     importFrom: "'../src/modules/timeline.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: 'QQ桥：总闸关了仍挂段（开关失效）',
+    impl: 'src/modules/qq_bridge.js',
+    exam: 'test/qq-feel-prompt.test.mjs',
+    from: '      if (String(paramOf(\'qq.bridge.enable\') ?? \'off\') !== \'on\') return { sections: [] }',
+    to: '      if (false) return { sections: [] }',
+    importFrom: "'../src/modules/qq_bridge.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0

@@ -979,6 +979,29 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-时效.md，打假里时效那条拿掉。timeline.js / timeparse.js 别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'qq',
+    name: 'QQ桥',
+    role: '四肢',
+    chain: '链外',
+    judge: '机器',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/qq_bridge.js · attachQQFeelProvider',
+    files: [
+      'src/modules/qq_bridge.js',
+      'src/modules/qq_watch.js',
+      'src/modules/qq_push.js',
+    ],
+    entry: 'attachQQFeelProvider / buildQQFeelText / identifyQQSession（src/modules/qq_bridge.js）；qqBridgeHealth（src/modules/qq_watch.js）；pushProactiveToQQ / pushableLine（src/modules/qq_push.js）',
+    exam: { file: 'test/qq-feel-prompt.test.mjs', score: '22/22', note: '主人私聊才挂 feel / 群聊和客人没有 / 超过两小时不冒充 / 总闸关了不给，22 道' },
+    assert: '表：events；读：attachQQFeelProvider / buildQQFeelText / pushProactiveToQQ；回退：qq-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'qq-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-QQ桥.md，打假里 QQ桥那条拿掉。三个文件别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */

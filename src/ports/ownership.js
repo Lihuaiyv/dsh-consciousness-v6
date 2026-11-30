@@ -52,6 +52,7 @@ export const WRITES = Object.freeze({
   poisons: [],
   values: [],
   actions: ['action_config'],
+  qq: [],
   // 听见 / 出声只搬字节；语音基线记一张一人一行的小表（只存滚动平均，不存音频）。
   voice: ['voice_baseline'],
   // 收信认件 / 画板不写库。微信收信写聊天账本；水位走共享 flags，不在这里声明。
@@ -191,6 +192,11 @@ export const OWNERSHIP = {
     // 原文层不在这里写——交给 archive.appendTurn，一句话只记一次。
     files: ['modules/wechat_inbox.js'],
     tables: ['chat_turns', 'flags'],
+  },
+  qq: {
+    // QQ 桥：认会话、把 feel/人格挂进这条线、主动那句推回去。只追加 events。
+    files: ['modules/qq_bridge.js', 'modules/qq_watch.js', 'modules/qq_push.js'],
+    tables: ['conversations', 'fragments', 'bindings', 'proactive', 'agents', 'events'],
   },
   algo: {
     files: [
