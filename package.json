@@ -4,7 +4,7 @@
     "private":  true,
     "type":  "module",
     "scripts":  {
-                    "test":  "node test/run-tests.mjs \u0026\u0026 node test/confluence.test.mjs \u0026\u0026 node test/voice-tools.test.mjs \u0026\u0026 node test/acoustics.test.mjs \u0026\u0026 node test/voice-baseline.test.mjs \u0026\u0026 node test/voice-service.test.mjs",
+                    "test":  "node test/run-tests.mjs",
                     "backup":  "node scripts/backup-now.mjs",
                     "test:selfhood":  "node test/selfhood-fixes.test.mjs \u0026\u0026 node test/selfhood-life.test.mjs \u0026\u0026 node test/selfhood-share.test.mjs \u0026\u0026 node test/selfhood-author.test.mjs \u0026\u0026 node test/selfhood-reap.test.mjs",
                     "test:conflict":  "node test/conflict-ask.test.mjs \u0026\u0026 node test/conflict-surface.test.mjs \u0026\u0026 node test/conflict-judge-first.test.mjs \u0026\u0026 node test/conflict-extract-judge.test.mjs \u0026\u0026 node test/conflict-pending.test.mjs \u0026\u0026 node test/memory-duplicate-order.test.mjs \u0026\u0026 node test/judge-replay.test.mjs \u0026\u0026 node test/selfhood-fixes.test.mjs",

@@ -13,6 +13,7 @@ export const HOST_EVENTS = Object.freeze({
   userMessage: 'user/message',
   assistantMessage: 'assistant/message',
   preStep: 'agent/pre-step',
+  turnStopping: 'agent/turn-stopping',
 })
 
 /** 从一条会话消息里取出纯文本：content 可能是字符串，也可能是 block 数组。 */

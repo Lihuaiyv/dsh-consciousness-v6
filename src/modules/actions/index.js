@@ -20,8 +20,14 @@ import { ingestBrowse } from '../browse.js'
 import { recordFeel, feelRecall, FEEL_GUIDE } from '../feel.js'
 import { ensureTable as ensureFrameTable } from '../frame_shadow.js'
 import { fireEmotion, closeEmotion } from '../affect_v4_shadow.js'
-import { submitPlan, currentMotivationTurn, latestPlan, latestPlanAny, logCheck, logToolUsed, pendingChecklist, lastMotivationAgent } from '../motivation.js'
+import { submitPlan, currentMotivationTurn, latestPlan, latestPlanAny, logCheck, logToolUsed, pendingChecklist, lastMotivationAgent, PLAN_EXEMPT, CLOSE_SAFE } from '../motivation.js'
 import { settleEmotion } from '../emotion_event.js'
+import { judgeClimb, judgeBlockHit } from '../intent_judge.js'
+import { judgeCausal } from '../intent_causal_judge.js'
+import { hostChat, llmAvailable } from '../../host/llm.js'
+// 2026-11-29 补：判官那条「拿不到宿主 llm」的退路一直在用 hostComplete，却没导入，
+// 真走到那个分支会抛 ReferenceError（只在宿主流不可用时才踩到，所以一直没露）。
+import { hostComplete } from '../host_llm.js'
 import { executeHear, executeSay, markVoiceExpect, markVoiceShape, takeVoiceShape, lastAssistantReply, maybeSpeakReply } from './voice.js'
 import { readHeartNote, readHeartNotes, writeHeartNote, clearHeartNote, heartNoteStatus, heartNoteWakeTick } from '../heartnote.js'
 
@@ -31,6 +37,9 @@ export const PORT_LABELS = {
   research: '研究搜集（多轮检索 + 可信度）',
   remind: '提醒',
 }
+
+// 2026-11-29：拒收文案表挪到 ../plan_fail_text.js（零依赖，测试能直接引用）。
+import { planFailText } from '../plan_fail_text.js'
 
 export function requirePort(db, agentId, port) {
   const r = db.prepare('SELECT enabled FROM action_ports WHERE agent_id=? AND name=?').get(agentId, port)
@@ -339,19 +348,22 @@ export function withMotivationGate(tool, scope) {
               + ' pend=' + (row && Number(row.closed) === 1 ? String(pendingChecklist(d, a, tno)) : '-'),
           })
         } catch { /* 探针失败不影响 */ }
-        // 1) 这一轮还没交：除了 plan_note / feel，一律不许动手。
-        if (ctx && !row && tool.name !== 'plan_note' && tool.name !== 'feel') {
+        // 1) 这一轮还没交：除了豁免名单（plan_note / feel / emotion），一律不许动手。
+        if (ctx && !row && !PLAN_EXEMPT.has(tool.name)) {
           try { logCheck(d, a, { turnId: tno, step: -1, stale: true, reason: 'blocked:' + tool.name }) } catch { /* ignore */ }
           return { ok: false, blocked: 'plan-first', reason: '这一轮还没交动机：先调 plan_note 写一句动机和台上几条待办，再回来干活。' }
         }
-        // 2) 已经声明收口：只放行清单上还没做的那一项（和 plan_note/feel），其余对外动作全拦。
+        // 2) 已经声明收口：只放行清单上还没做的那一项（和 plan_note/feel）。读、查、写都拦。
         if (row && Number(row.closed) === 1) {
+          // 2026-11-26：清单都做完了（pending 为 null）就该放行，不能再拦——
+          // 之前这里拿 null 去兜底显示成「还没做的『?』」，收口永远交不上、所有工具全被挡。
           const pending = pendingChecklist(d, a, tno)
-          const allowed = new Set(['plan_note', 'feel'])
-          if (pending) allowed.add(pending)
-          if (!allowed.has(tool.name)) {
-            try { logCheck(d, a, { turnId: tno, step: -1, stale: true, reason: 'close-pending:' + tool.name }) } catch { /* ignore */ }
-            return { ok: false, blocked: 'close-pending', reason: '已声明收口：先把清单上还没做的「' + (pending || '?') + '」做完，再动别的。' }
+          if (pending) {
+            const allowed = new Set([...PLAN_EXEMPT, ...CLOSE_SAFE, pending])
+            if (!allowed.has(tool.name)) {
+              try { logCheck(d, a, { turnId: tno, step: -1, stale: true, reason: 'close-pending:' + tool.name }) } catch { /* ignore */ }
+              return { ok: false, blocked: 'close-pending', reason: '已声明收口：先把清单上还没做的「' + pending + '」做完，再动别的。' }
+            }
           }
         }
       } catch (e) {
@@ -650,6 +662,7 @@ export function createActionTools({ getDb, getAgentId, getAgentIdForSession, get
         const a = aidOfSession(exec) || aid()
         if (!d || !a) return { ok: false, skipped: 'no_db' }
         const sid = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : null
+
         const r = recordFeel(d, a, { text: args && args.text, sessionId: sid, source: 'tool' })
         /* 放下是另一件事：记下一句 ≠ 那件事就轻了。
            只有我显式带 settle 才动 episode 的强度，而且只降不升、收益递减。 */
@@ -666,36 +679,61 @@ export function createActionTools({ getDb, getAgentId, getAgentIdForSession, get
          名字用 plan_note 而不是 plan：plan 在宿主里像是个内部概念，注册上去会被静静丢掉
          （2026-11-24 实测：工具表里一直没有它，报 unknown tool）。 */
       name: 'plan_note',
-      description: '交一版动机与计划：motive 一句话说这一轮为什么值得做（没变写「同前」），'
-        + 'items 台上待办（通常 2–3 条，最多 5 条；每条带 id/text/done，改版必须沿用旧 id），'
-        + 'deferred 台下延后项（带原因），note 这版为什么改（第二版起必填）。',
+      description: '交一版动机与计划：一句动机、台上三条（改版沿用旧 id）、note 写为什么改。'
+        + '带 close=true = 之后只能读、不能再动手；想边做边说就别带。'
+        + 'path 从近到远：每层 text + why（why 六字以上），climb 开着要三段，顶段写 new，root 要阶段门解锁。'
+        + 'path 不是待办清单：写之前先用两句话问自己——① 这一层做成了，紧跟着会真的发生一件什么新事（写进 why，不许把下一层换个说法）；② 那件新事发生之后，能做到一件原来做不到的什么（这句才是上一层）。'
+        + '把「接下来要做什么」当路径交，会被判成平推打回。'
+        + '说话类条目把 talk 填 true，说完直接勾。',
       parameters: schema({
         motive: str('这一轮为什么值得做（一句话；没变写「同前」）'),
         source: { type: 'string', enum: ['user', 'doc', 'self'], description: '动机挂在哪：他的话=user / 文档里的事=doc / 我自己想的=self' },
         items: {
           type: 'array',
-          description: '台上待办（建议 2–3 条，最多 5 条）',
+          description: '台上这轮要做的，三条左右',
+          maxItems: 3,
           items: {
             type: 'object',
             properties: {
               id: str('这条的编号，改版时要沿用'),
-              text: str('要做的事，动词开头'),
+              text: str('这轮要做的那件事（说话、看、写都算）'),
               done: { type: 'boolean', description: '做完没有' },
+              talk: { type: 'boolean', description: '说话/陪聊类条目填 true：说出口就算做完，说完直接勾，不用等工具' },
             },
             required: ['id', 'text'],
           },
         },
         deferred: {
           type: 'array',
-          description: '台下延后项（不占台上三个位置）',
+          description: '台下延后项。延后旧条目：原 id 或原文 + 一句原因（空原因不算）。',
           items: {
             type: 'object',
-            properties: { id: str('编号，可省'), text: str('延后的事'), reason: str('为什么延后') },
+            properties: { id: str('原 id（或写原文）'), text: str('延后的事'), reason: str('为什么延后（必填）') },
             required: ['text'],
           },
         },
         note: str('这一版为什么改（第二版起必填）'),
-        close: { type: 'boolean', description: '这一轮到此为止就填 true（声明收口；之后只许做收尾清单里还没做的那一项）' },
+        line: str('旧口：线 id / new: 一句话 / none（可省，优先用 path）'),
+        rel: str('line 写 new 时必填：接哪条 / 「都不像」'),
+        pathSkip: str('不挂路径写一句为什么（第一版必填）；收口版不能用它代替 path'),
+        path: {
+          type: ['string', 'array'],
+          description: '从近到远，每层 text + why（why 六字以上，别复读）。'
+            + '写每一层之前先问两句：① 下一层做成了，紧跟着会真的发生一件什么新事？把它写进这一层的 why，不许把下一层换个说法；② 那件新事之后能做到什么原来做不到的？那就是这一层的 text。'
+            + 'climb 开着：至少三段；顶段写 new，root 要阶段门解锁。台账式的「接下来做什么」不算往上。',
+          maxItems: 6,
+          items: {
+            type: 'object',
+            properties: {
+              text: str('这一层我认的那句话'),
+              pick: { type: 'string', enum: ['same', 'child', 'parent', 'new', 'carry', 'root'], description: '同/子/父/新/承/终。same 要同文（第一版用不了）；root 只能放最远段' },
+              why: str('这层答了什么（六字以上，别复读原文）'),
+              carryId: str('pick=carry 时必填：承接哪条线（已有线的 id）'),
+            },
+            required: ['text', 'pick'],
+          },
+        },
+        close: { type: 'boolean', description: '到此为止填 true：之后只能读、不能再动手。想边做边说就别带；重开就交一版不带 close、换台面的。' },
       }, ['motive']),
       output: {
         schema: {
@@ -705,10 +743,23 @@ export function createActionTools({ getDb, getAgentId, getAgentIdForSession, get
             items: { type: 'number' }, deferred: { type: 'number' }, motiveChanged: { type: 'boolean' }, diff: { type: 'object' },
           },
         },
-        render: (_a, v) => TEXT(v && v.ok
-          ? '计划已交：第 ' + v.seq + ' 版 · 台上 ' + v.items + ' 条 · 台下 ' + v.deferred + ' 条' + (v.closed ? ' · 已声明收口' : '')
+        render: (_a, v) => {
+          if (!v || !v.ok) return TEXT('没交成：' + planFailText(v && v.reason))
+          // 2026-11-26 裁决：回执必须报这一版怎么表态的。以前只报条数，跳过在反馈里没有声音。
+          const ps = { picked: '路径已交', skip: '写了理由没挂', none: '这版没表态' }[v.pathState] || ''
+          // S5（2026-11-27）：回执要报「落了几跳、挂到谁」——只报表态不够，跳过就看不见。
+          const land = (v.landed || v.reused)
+            ? ' · 落了 ' + (v.landed || 0) + ' 跳' + (v.reused ? '（' + v.reused + ' 跳早就在库里，没往上走）' : '')
+            : ''
+          const fromDraft = v.pathFrom ? ' · 用了第 ' + v.pathFrom + ' 版草稿的路径' : ''
+          const mount = v.hangKind === 'hooked' ? ' · 挂到旧线' : v.hangKind === 'already' ? ' · 早就挂着' : v.hangKind === 'undetermined' ? ' · 标了未定' : ''
+          return TEXT('计划已交：第 ' + v.seq + ' 版 · 台上 ' + v.items + ' 条 · 台下 ' + v.deferred + ' 条'
+            + (v.closed ? ' · 已声明收口' : '')
             + (v.motiveChanged ? ' · 动机变了' : ' · 动机同前')
-          : '没交成：' + ((v && v.reason) || '?')),
+            + (ps ? ' · ' + ps : '')
+            + land + mount + fromDraft
+            + (v.candidates && v.candidates.length ? ' · 像「' + String((v.candidates[0] && v.candidates[0].text) || '').slice(0, 16) + '」' : ''))
+        },
       },
       timeoutMs: 5000,
       presentCall: (args) => ({ card: 'generic', title: '计划 · ' + String((args && args.motive) || '').slice(0, 20), kind: 'other', rawInput: args }),
@@ -716,14 +767,340 @@ export function createActionTools({ getDb, getAgentId, getAgentIdForSession, get
         const d = db()
         const a = aidOfSession(exec) || aid()
         if (!d || !a) return { ok: false, reason: 'no_db' }
-        return submitPlan(d, a, {
+        // 轮次号按「意识体 + 会话」存。不把会话号传进去，提交只会去找没有会话的那一格，真对话里永远是 no-turn。
+        const sid = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : null
+        // 2026-11-29 主人定：判官开 on 之后，被判「没升级」的那条路径要重写，不许原样再交。
+        try {
+          const blockedRow = d.prepare("SELECT value FROM flags WHERE key='intent.judge.block'").get()
+          if (blockedRow && blockedRow.value) {
+            let b = null
+            try { b = JSON.parse(String(blockedRow.value)) } catch { b = null }
+            const nowTexts = (Array.isArray(args && args.path) ? args.path : []).map((x) => String((x && x.text) || ''))
+            // 2026-11-29 主人：按层拦——判官点过名的那一层，不许原样再交。
+            // （整条路径一样才拦太松，换一层别的就绕过去了。）
+            const hit = judgeBlockHit(b, nowTexts)
+            if (hit.length) {
+              return { ok: false, reason: 'judge-rework：第 ' + hit.map((h) => h.i).join('、') + ' 层被判不合格（' + String(b.why || '').slice(0, 30) + '），这几层要真改写：' + hit.map((h) => String(h.text).slice(0, 18)).join(' / ') }
+            }
+            const incoming = JSON.stringify((Array.isArray(args && args.path) ? args.path : []).map((x) => String((x && x.text) || '')))
+            if (b && Array.isArray(b.texts) && JSON.stringify(b.texts.map((t) => String(t))) === incoming) {
+              return { ok: false, reason: 'judge-flat-rework：上一版这条路径被判「没升级或写成做法」（' + String(b.why || '').slice(0, 30) + '），改完再交' }
+            }
+            d.prepare("DELETE FROM flags WHERE key='intent.judge.block'").run()
+          }
+        } catch { /* 读不到就不拦 */ }
+        // 2026-11-29 上推影子打回：因果促成判出断点的那几层，原样再交要拒（只对断点层，不拦整条）。
+        try {
+          const uwbRow = d.prepare("SELECT value FROM flags WHERE key='intent.upwalk.block'").get()
+          if (uwbRow && uwbRow.value) {
+            let b2 = null
+            try { b2 = JSON.parse(String(uwbRow.value)) } catch { b2 = null }
+            const nowTexts2 = (Array.isArray(args && args.path) ? args.path : []).map((x) => String((x && x.text) || ''))
+            const hit2 = judgeBlockHit(b2, nowTexts2)
+            if (hit2.length) {
+              return {
+                ok: false,
+                reason: 'upwalk-rework：第 ' + hit2.map((h) => h.i).join('、') + ' 层接不住下一跳（' + String(b2.why || '').slice(0, 50)
+                  + '）。改写先问两句：① 这层做成了，紧跟着会真的发生什么新事；② 那件新事之后能做到什么原来做不到的。要真改的是：'
+                  + hit2.map((h) => String(h.text).slice(0, 18)).join(' / '),
+              }
+            }
+            d.prepare("DELETE FROM flags WHERE key='intent.upwalk.block'").run()
+          }
+        } catch { /* 读不到就不拦 */ }
+        const r = await submitPlan(d, a, {
+          sessionId: sid,
           motive: args && args.motive,
           source: args && args.source,
           items: args && args.items,
           deferred: args && args.deferred,
           note: args && args.note,
+          line: args && args.line,
+          rel: args && args.rel,
+          path: args && args.path,
+          pathSkip: args && args.pathSkip,
+          carryMode: String(getParam(d, a, 'intent.carry') || 'off'),
+          landMode: String(getParam(d, a, 'intent.land.mode') || 'close'),
+          climbMode: String(getParam(d, a, 'intent.climb') || 'shadow'),
+          enforcePath: true,
           close: !!(args && args.close),
         })
+        // 判官结论要落回这一版自己那一行（按时间配对会闪一下就丢）。
+        let planRowId = null
+        let planId = null
+        try {
+          const rr = d.prepare('SELECT rowid AS rid, id AS pid FROM plan WHERE agent_id=? ORDER BY submitted_at DESC, rowid DESC LIMIT 1').get(String(a))
+          planRowId = rr ? rr.rid : null
+          planId = rr ? rr.pid : null
+        } catch { planRowId = null; planId = null }
+        // 2026-11-29 上推判官（语义走模型）：不 await——plan_note 只有 5 秒，判官要几秒到十几秒。
+        try {
+          const jm = String(getParam(d, a, 'intent.judge') || 'shadow')
+          const judgePath = Array.isArray(args && args.path) ? args.path : []
+          if (r && r.ok && jm !== 'off' && judgePath.length >= 2) {
+            const m2 = model()
+            if (m2) {
+              // 走 DSH 官方 llm 服务：拿不到就退回旧通道，但至少不再把兜底口令当判决。
+              const hctx = hostDeps.getHostCtx ? hostDeps.getHostCtx() : null
+              const canHost = !!(hctx && llmAvailable(hctx))
+              const judgeStats = {}
+              // 2026-11-29：照情绪判官的写法——档位与额度都是参数，每轮现读。
+              const judgeEffort = (() => {
+                const v = String(getParam(d, a, 'intent.judge.effort') || '').trim()
+                return /^[a-z][a-z0-9_-]{1,20}$/i.test(v) ? v : ''
+              })()
+              // 判官可以钉死在别的模型上（intent.judge.model = provider/model 或 model）。
+              const judgeFixed = (() => {
+                const v = String(getParam(d, a, 'intent.judge.model') || '').trim()
+                if (!v) return null
+                const parts = v.split('/')
+                return parts.length >= 2 ? { provider: parts[0], model: parts.slice(1).join('/') } : { model: v }
+              })()
+              const judgeMaxTokens = (() => {
+                const n = Number(getParam(d, a, 'intent.judge.maxTokens'))
+                return Number.isFinite(n) && n >= 200 ? Math.floor(n) : 12000
+              })()
+              judgeClimb({ complete: (req) => canHost
+                ? hostChat(hctx, { fixed: judgeFixed, system: req.system, text: req.text, maxTokens: judgeMaxTokens, temperature: 0.2, reasoningEffort: judgeEffort || undefined, stats: judgeStats }).catch(async (e) => {
+                  // 截断（max-tokens）是这台模型的常态：同一个输入再问一次，往往就出结果了。
+                  if (!/truncated|max-tokens/i.test(String((e && e.message) || e))) throw e
+                  return hostChat(hctx, { fixed: judgeFixed, system: req.system, text: req.text, maxTokens: judgeMaxTokens, temperature: 0, reasoningEffort: judgeEffort || undefined, stats: judgeStats })
+                })
+                : hostComplete(d, { complete: (r2) => m2.complete(r2), block: 'chat', label: 'chat:intent-judge', ...req }), path: judgePath })
+                .then((j) => {
+                  try {
+                    const payload = JSON.stringify({ mode: jm, ok: !!j.ok, reason: j.reason || '', flat: j.flat || [], means: j.means || [], stagnant: j.stagnant || [], gaps: j.gaps || [], missing: j.missing || [], layers: j.layers || [], effort: judgeStats.effort || judgeEffort || '', finish: judgeStats.finish || '', raw: String(j.raw || '').slice(0, 240), planId })
+                    if (planRowId != null) {
+                      try { d.prepare('UPDATE plan SET judge_json=? WHERE rowid=?').run(payload, planRowId) } catch { /* 写不回不影响交版 */ }
+                    }
+                    d.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(
+                      'evt_j' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                      String(a), 'intent.judge', payload, new Date().toISOString(),
+                    )
+                    // 2026-11-29：跳步（gap）也算打回的理由——它跟「没升级」不一样，缺的是中间那层。
+                    if (jm === 'on' && ((j.flat || []).length || (j.means || []).length || (j.gaps || []).length)) {
+                      try {
+                        const texts = judgePath.map((x) => String((x && x.text) || ''))
+                        const flatWhy = (j.layers || []).filter((x) => x.verdict === 'flat' || x.kind === 'means').map((x) => ((x.kind === 'means' ? '写成做法：' : '') + (x.why || ''))).join('；')
+                        const gapWhy = (j.layers || []).filter((x) => x.gap === 'yes').map((x) => ('跳步：' + (String(x.answer || '').trim() || '中间还缺一层'))).join('；')
+                        const flaggedLayers = (j.layers || [])
+                          .filter((x) => x.verdict === 'flat' || x.kind === 'means' || x.gap === 'yes')
+                          .map((x) => ({ i: x.i, text: String((judgePath[x.i - 1] && judgePath[x.i - 1].text) || '') }))
+                        d.prepare('INSERT OR REPLACE INTO flags(key,value) VALUES(?,?)').run('intent.judge.block', JSON.stringify({ planId, texts, layers: flaggedLayers, why: [flatWhy, gapWhy].filter(Boolean).join('；').slice(0, 120) }))
+                      } catch { /* 记不下就算了 */ }
+                    }
+                  } catch { /* 记账失败不影响交版 */ }
+                })
+                .catch(() => { /* 判官失败不影响交版 */ })
+            }
+          }
+        } catch { /* 判官整体失败不影响交版 */ }
+        // 2026-11-29 上推影子（因果促成）：只记账，不拦。参数 intent.upwalk = off / shadow / on。
+        // 跟 judgeClimb 分开跑：它问的是「这一跳接不接得住」，judgeClimb 问的是「这层像不像往上」。
+        try {
+          const uw = String(getParam(d, a, 'intent.upwalk') || 'shadow')
+          const uwPath = (Array.isArray(args && args.path) ? args.path : [])
+            .map((x) => String((x && x.text) || '').trim())
+            .filter(Boolean)
+          if (r && r.ok && uw !== 'off' && uwPath.length >= 2) {
+            const m3 = model()
+            if (m3) {
+              const hctx3 = hostDeps.getHostCtx ? hostDeps.getHostCtx() : null
+              const canHost3 = !!(hctx3 && llmAvailable(hctx3))
+              const uwMax = (() => {
+                const n = Number(getParam(d, a, 'intent.upwalk.maxTokens'))
+                return Number.isFinite(n) && n >= 100 ? Math.floor(n) : 900
+              })()
+              judgeCausal({
+                complete: (req) => canHost3
+                  ? hostChat(hctx3, { system: req.system, text: req.text, maxTokens: uwMax, temperature: 0.2, reasoningEffort: 'low' })
+                    .catch(async (e) => {
+                      if (!/truncated|max-tokens/i.test(String((e && e.message) || e))) throw e
+                      return hostChat(hctx3, { system: req.system, text: req.text, maxTokens: uwMax, temperature: 0, reasoningEffort: 'low' })
+                    })
+                  : hostComplete(d, { complete: (r2) => m3.complete(r2), block: 'chat', label: 'chat:intent-upwalk', ...req }),
+                path: uwPath,
+                bridgeCheck: true,
+                repeat: 3,
+                // 2026-11-30：逐层停——判到第一处不合格就停，后面不再白判；
+                // 一轮照样能写整条链，但回执只说「停在第几跳」。
+                stopAtFirst: true,
+              }).then((j) => {
+                const payload = JSON.stringify({
+                  mode: uw, ok: !!j.ok, reason: j.reason || '',
+                  broken: j.broken || [], layers: j.layers || [], planId,
+                })
+                d.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(
+                  'evt_u' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                  String(a), 'intent.upwalk', payload, new Date().toISOString(),
+                )
+                // 读口按计划读这一跳，不扫事件表。列还没有就只留事件。
+                if (planId) {
+                  try { d.prepare('UPDATE plan SET upwalk_json=? WHERE id=?').run(payload, String(planId)) } catch { /* 老库没有这列 */ }
+                }
+                // 判出断点就挂一块打回牌：那几层原样再交会被拒（只拦断点层，不拦整条）。
+                if (j.ok && ((j.broken || []).length || j.weakBridges)) {
+                  try {
+                    const badLayers = (j.layers || []).filter((x) => x.rel !== 'yes')
+                    const layers = badLayers.map((x) => ({ i: x.i, text: uwPath[x.i - 1] }))
+                    const why = badLayers.map((x) => '第' + x.i + '跳：' + (x.why || '接不住')).join('；').slice(0, 120)
+                    d.prepare("INSERT OR REPLACE INTO flags(key,value) VALUES(?,?)").run(
+                      'intent.upwalk.block', JSON.stringify({ planId, texts: uwPath, layers, why }),
+                    )
+                  } catch (e) {
+                    // 记不下就把原因写进事件，别静默吞掉（2026-11-29 第一次验时就是吞了查不出来）。
+                    try {
+                      d.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(
+                        'evt_ue' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                        String(a), 'intent.upwalk.err',
+                        JSON.stringify({ msg: String((e && e.message) || e).slice(0, 200) }),
+                        new Date().toISOString(),
+                      )
+                    } catch { /* 连错误都记不下就算了 */ }
+                  }
+                }
+              }).catch(() => { /* 影子失败不影响交版 */ })
+            }
+          }
+        } catch { /* 影子整体失败不影响交版 */ }
+        // 2026-11-29 向量挑候选（只挑不合）：字面筛抓不到「换了词但同一件事」
+        // ——实测同一对句子字面 0.290、向量 0.764。这里只记账，合不合留给后面。
+        try {
+          const vm = String(getParam(d, a, 'intent.merge.vec') || 'shadow')
+          const segs = (Array.isArray(args && args.path) ? args.path : [])
+            .map((x) => String((x && (x.text || x)) || '').trim())
+            .filter(Boolean)
+          if (r && r.ok && vm !== 'off' && segs.length) {
+            const minScore = (() => {
+              const n = Number(getParam(d, a, 'intent.merge.vecMin'))
+              return Number.isFinite(n) && n > 0 && n < 1 ? n : 0.72
+            })()
+            const topK = (() => {
+              const n = Number(getParam(d, a, 'intent.merge.vecTop'))
+              return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 3
+            })()
+            ;(async () => {
+              const { gatewayEmbed } = await import('../local_gateway.js')
+              const { saveVec, loadVecs, nearestK, vecIsFresh, ensureVecTable, sameParentCandidates, cosine } = await import('../intent_vec.js')
+              ensureVecTable(d)
+              const fresh = await gatewayEmbed(d, segs, { label: 'embed:intent-candidate' })
+              if (!Array.isArray(fresh) || fresh.length !== segs.length) return
+              const rows = d.prepare("SELECT id, text FROM intent WHERE agent_id=? AND status='active'").all(String(a))
+              // 新句子先跟自己的节点对上，把向量补进去（老的没向量也顺手补，一次最多补 200 条）
+              const selfIds = new Set()
+              const segNode = new Map()
+              for (let i = 0; i < segs.length; i++) {
+                const hit = rows.filter((x) => String(x.text) === segs[i]).pop()
+                if (hit && fresh[i] && fresh[i].length) {
+                  saveVec(d, a, hit.id, fresh[i], segs[i])
+                  selfIds.add(String(hit.id))
+                }
+              }
+              const needFill = rows.filter((x) => !vecIsFresh(d, a, x.id, x.text)).slice(0, 200)
+              if (needFill.length) {
+                const fillVecs = await gatewayEmbed(d, needFill.map((x) => String(x.text)), { label: 'embed:intent-refresh' })
+                if (Array.isArray(fillVecs) && fillVecs.length === needFill.length) {
+                  for (let i = 0; i < needFill.length; i++) {
+                    if (fillVecs[i] && fillVecs[i].length) saveVec(d, a, needFill[i].id, fillVecs[i], needFill[i].text)
+                  }
+                }
+              }
+              const vecMap = loadVecs(d, a, rows.map((x) => String(x.id)))
+              // 2026-11-29 主人定：从上往下一层层筛，候选只在「同一个父」下面挑。
+              // 跨父的分数再高也不合（实测 117 对里 67 对跨父，多半是不同位置的东西）。
+              const parentOf = new Map()
+              const kidsOf = new Map()
+              try {
+                for (const e of d.prepare("SELECT child_id, parent_id FROM intent_edge WHERE kind='main'").all()) {
+                  parentOf.set(String(e.child_id), String(e.parent_id))
+                  const pk = String(e.parent_id)
+                  if (!kidsOf.has(pk)) kidsOf.set(pk, [])
+                  kidsOf.get(pk).push(String(e.child_id))
+                }
+              } catch { /* 边表读不到就当没有父 */ }
+              const depthOf = (id) => {
+                let cur = String(id)
+                for (let n = 0; n < 30; n++) {
+                  const p = parentOf.get(cur)
+                  if (!p) return n
+                  cur = p
+                }
+                return 30
+              }
+              const treeNodes = rows
+                .filter((x) => vecMap.get(String(x.id)))
+                .map((x) => ({ id: String(x.id), text: String(x.text), parentId: parentOf.get(String(x.id)) || null, depth: depthOf(x.id), children: kidsOf.get(String(x.id)) || [] }))
+              const depthGroups = sameParentCandidates(treeNodes, vecMap, { minScore, k: topK })
+              // 新增那几句跟全库比一遍，只用来标「跟谁最像」，不合并
+              const items = treeNodes.map((x) => ({ id: x.id, text: x.text, vec: vecMap.get(x.id) }))
+              const out = []
+              for (let i = 0; i < segs.length; i++) {
+                if (!fresh[i] || !fresh[i].length) continue
+                out.push({ text: segs[i], near: nearestK(fresh[i], items, { k: topK, minScore, exclude: [...selfIds] }) })
+              }
+              const variantsHint = depthGroups.reduce((n, g) => n + g.buckets.reduce((m, b) => m + b.pairs.filter((p) => p.variant).length, 0), 0)
+              // 2026-11-29 主人：合并判据也用向量，不用字面。
+              // 新句子落完树之后，跟同父兄弟比向量，够分就折进去（子会重挂、递归往下并）。
+              const vecMerge = (() => {
+                const n = Number(getParam(d, a, 'intent.merge.vecMerge'))
+                return Number.isFinite(n) && n > 0 && n <= 1 ? n : 0.92
+              })()
+              const foldedVec = []
+              if (vm === 'on' && vecMerge > 0) {
+                const { foldNodeInto } = await import('../intent.js')
+                for (let i = 0; i < segs.length; i++) {
+                  const nodeId = segNode.get(segs[i])
+                  if (!nodeId || !fresh[i] || !fresh[i].length) continue
+                  const pid = parentOf.get(nodeId)
+                  if (!pid) continue
+                  let best = null
+                  for (const sib of kidsOf.get(pid) || []) {
+                    if (sib === nodeId) continue
+                    const row = rows.find((x) => String(x.id) === sib)
+                    if (!row) continue
+                    const sc = cosine(fresh[i], vecMap.get(sib))
+                    if (sc != null && (!best || sc > best.score)) best = { id: sib, text: String(row.text), score: Number(sc.toFixed(4)) }
+                  }
+                  if (best && best.score >= vecMerge) {
+                    const moved = foldNodeInto(d, a, best.id, nodeId, new Date().toISOString())
+                    foldedVec.push({ from: segs[i], into: best.text, score: best.score, moved: moved.length })
+                  }
+                }
+                if (foldedVec.length) {
+                  d.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(
+                    'evt_mv' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                    String(a), 'intent.merge.vec',
+                    JSON.stringify({ mode: vm, vecMerge, folded: foldedVec }).slice(0, 3000),
+                    new Date().toISOString(),
+                  )
+                }
+              }
+              // 2026-11-29：路径粗定位影子——整条路径的向量先去根的孩子里挑一支，再支内逐层分叉。
+              // 只记账，不动现有候选；等真树有数据再决定要不要拿它替掉「全库搬进内存再比」。
+              let branchProbe = null
+              try {
+                const dim = (fresh.find((f) => f && f.length) || []).length
+                if (dim) {
+                  const pv = new Float32Array(dim)
+                  let cnt = 0
+                  for (const f of fresh) if (f && f.length === dim) { for (let k = 0; k < dim; k++) pv[k] += f[k]; cnt++ }
+                  if (cnt) {
+                    for (let k = 0; k < dim; k++) pv[k] /= cnt
+                    const { pickBranch } = await import('../intent_branch.js')
+                    branchProbe = pickBranch(d, a, { pathVec: pv })
+                  }
+                }
+              } catch { branchProbe = null }
+              const payload = JSON.stringify({ mode: vm, minScore, order: 'top-down', layers: depthGroups, variantsHint, foldedVec, segs: out, branch: branchProbe ? { ok: branchProbe.ok, note: branchProbe.note, branches: branchProbe.branches.slice(0, 3), path: branchProbe.path, cosN: branchProbe.cosN, ms: branchProbe.ms } : null, at: new Date().toISOString() })
+              d.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(
+                'evt_v' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                String(a), 'intent.merge.candidates', payload.slice(0, 4000), new Date().toISOString(),
+              )
+              d.prepare('INSERT OR REPLACE INTO flags(key,value) VALUES(?,?)').run('intent.merge.candidates', payload.slice(0, 4000))
+            })().catch(() => { /* 挑候选失败不影响交版 */ })
+          }
+        } catch { /* 向量筛整体失败不影响交版 */ }
+        return r
       },
     },
     {
@@ -800,13 +1177,17 @@ export function createActionTools({ getDb, getAgentId, getAgentIdForSession, get
         schema: { type: 'object', properties: { ok: { type: 'boolean' }, reason: { type: 'string' } } },
         render: (_a, v) => TEXT(v && v.ok ? '发出去了，不等它。' : ('没发成：' + ((v && v.reason) || '原因不明'))),
       },
-      timeoutMs: 5000,
+      // 2026-11-26：壳从 5 秒提到 35 秒。fireEmotion 内部等反射最多 30 秒，
+      // 壳只有 5 秒的话工具会先超时，30 秒的等一次都等不到。
+      timeoutMs: 35000,
       presentCall: (args) => ({ card: 'generic', title: '发判断层', kind: 'other', rawInput: args }),
       async execute(args, exec) {
         const d = db()
         const a = aidOfSession(exec) || aid()
         if (!d || !a) return { ok: false, reason: 'no_db' }
-        return fireEmotion(d, a, { by: args && args.by, to: args && args.to })
+        // 2026-11-26：带上会话，情绪那份「这一轮」不再按意识体单键存，开两个窗口也不会串。
+        const sid = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : null
+        return fireEmotion(d, a, { sid, by: args && args.by, to: args && args.to })
       },
     },
     {
@@ -827,7 +1208,9 @@ export function createActionTools({ getDb, getAgentId, getAgentIdForSession, get
         schema: { type: 'object', properties: { ok: { type: 'boolean' }, reason: { type: 'string' }, waitedMs: { type: 'number' } } },
         render: (_a, v) => TEXT(v && v.ok ? '收好了。' : ('没收成：' + ((v && v.reason) || '原因不明'))),
       },
-      timeoutMs: 0,
+      // 2026-11-26：0 不是合法超时（宿主报 must be a positive finite number，tools 接缝降级）。
+      // closeEmotion 现在不等（waitMs 0），10 秒足够兜底。
+      timeoutMs: 10000,
       presentCall: (args) => ({ card: 'generic', title: '收口', kind: 'other', rawInput: args }),
       async execute(args, exec) {
         const d = db()
@@ -837,7 +1220,7 @@ export function createActionTools({ getDb, getAgentId, getAgentIdForSession, get
         // 先落树，再结情绪：两件事一次调用做完（2026-11-24 主人定）
         let framed = null
         try { framed = writeSelfFrame(d, a, sid, args || {}) } catch (e) { framed = { ok: false, reason: String((e && e.message) || e).slice(0, 80) } }
-        const r = await closeEmotion(d, { aid: a, by: args && args.by, to: args && args.to })
+        const r = await closeEmotion(d, { aid: a, sid, by: args && args.by, to: args && args.to })
         return framed && framed.ok ? { ...r, frame: framed.core } : r
       },
     },

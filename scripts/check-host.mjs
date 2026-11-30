@@ -90,6 +90,9 @@ function goodSpec() {
   return {
     systemPrompt: { name: 'dsh-consciousness', order: 12, text: () => 'x' },
     preStep: (payload, next) => next(),
+    turnStopping: () => {},
+    // 2026-11-25 加：llm/stream 是 waterfall，next() 交出流，原样还回去。
+    llmStream: (options, next) => next(),
     sessionEvent: () => {},
     webServer: (child) => {
       const offs = ['/a', '/b', '/c'].map((path) => child.webServer.register({ kind: 'exact', path, handler() {} }))
@@ -117,19 +120,21 @@ const seam = (report, id) => report.seams.find((s) => s.seam === id)
 
 console.log('宿主契约自检（mock 宿主，不需要 DSH / 数据库）')
 
-check('七个接缝都 ok 时 status=ok', () => {
+check('九个接缝都 ok 时 status=ok', () => {
   const { ctx, seen } = mockCtx()
   const rep = createHost().install(ctx, goodSpec())
   assert.equal(rep.status, 'ok')
-  assert.equal(rep.ok, 7)
-  assert.equal(rep.attempted, 7)
+  assert.equal(rep.ok, 9)
+  assert.equal(rep.attempted, 9)
   assert.equal(seen.sections.length, 1)
   assert.equal(seen.routes.length, 3)
-  assert.equal(seen.listeners.size, 2)
+  assert.equal(seen.listeners.size, 4)
   assert.equal(seen.tools.length, 1)
   assert.equal(seen.guards.length, 1)
   assert.equal(seen.commands.length, 1)
   assert.ok(seen.listeners.has('agent/pre-step'))
+  assert.ok(seen.listeners.has('agent/turn-stopping'))
+  assert.ok(seen.listeners.has('llm/stream'))
   assert.ok(seen.listeners.has('session/event'))
   assert.ok(SEAMS.every((id) => seam(rep, id).level === 'ok'))
 })
@@ -206,13 +211,13 @@ check('mount 不返回 disposer → 仍算 ok，只是标注 disposable=false', 
   assert.match(s.contract, /disposable=false/)
 })
 
-check('空 ctx + 空配置 → 七个 skipped，status=off', () => {
+check('空 ctx + 空配置 → 八个 skipped，status=off', () => {
   const rep = createHost().install({}, {})
   assert.equal(rep.status, 'off')
   assert.ok(SEAMS.every((id) => seam(rep, id).level === 'skipped'))
 })
 
-check('空 ctx + 完整配置 → 七个都装不上，status=broken', () => {
+check('空 ctx + 完整配置 → 八个都装不上，status=broken', () => {
   const rep = createHost().install({}, goodSpec())
   assert.equal(rep.status, 'broken')
   assert.equal(rep.ok, 0)

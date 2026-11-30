@@ -458,10 +458,16 @@ export const WEAK_PULL = 0.05
  *   main：宿主主模型（质量高、按 token 计费）
  *   local：Ollama 本地模型（免费、慢）
  *   rule：两个都没通，只剩规则兜底——这时候**一条边都不判**（返回空），但标签照记，谁看都知道这天没真判。
- * 返回 { text, judge }：judge 就是这次到底谁判的。
+ * 返回 { text, judge }：judge 就是这次到底谁判的。text 一定是字符串。
  */
-async function completeBy(db, { system, text, maxTokens, timeoutMs, temperature, model: m = '', via = 'local' }) {
-  if (via === 'main') {
+export function textOfModelOut(out) {
+  if (typeof out === 'string') return out
+  if (out && typeof out === 'object') return String(out.text ?? '')
+  return ''
+}
+
+async function completeBy(db, { system, text, maxTokens, timeoutMs, temperature, model: m = '', via = 'local', localFn = null }) {
+  if (via === 'main' && typeof localFn !== 'function') {
     try {
       // kernel 导出的是单例对象（export const model = createModel()），不是函数
       const kernel = await import('../kernel.js')
@@ -475,29 +481,33 @@ async function completeBy(db, { system, text, maxTokens, timeoutMs, temperature,
       })
       // 落到规则兜底 = 主模型其实没通（返回空壳）；**输出为空也当没通**，降级去本地。
       // 2026-11-17 实测：主模型调通了但吐回空字符串，被当成"判过了"，一晚上记了 530 件空判断。
-      if (kernel.model.servedBy !== 'fallback' && String(out || '').trim()) return { text: out, judge: 'main' }
+      const txt = textOfModelOut(out)
+      if (kernel.model.servedBy !== 'fallback' && txt.trim()) return { text: txt, judge: 'main' }
     } catch { /* 往下走本地 */ }
   }
   try {
-    const { localComplete } = await import('./local_llm.js')
-    // 判边/反事实是批量兜底：让切事和聊天先走（7=最低），本地只填主模型没通的那部分。
-    const out = await localComplete(db, {
-      system, text, maxTokens, timeoutMs, temperature,
-      priority: 7,
-      block: 'night',
-      label: 'causal:' + String(via || 'local'),
-      ...(m ? { model: m } : {}),
-    })
+    let out
+    if (typeof localFn === 'function') out = await localFn()
+    else {
+      const { localComplete } = await import('./local_llm.js')
+      // 判边/反事实是批量兜底：让切事和聊天先走（7=最低），本地只填主模型没通的那部分。
+      out = await localComplete(db, {
+        system, text, maxTokens, timeoutMs, temperature,
+        priority: 7,
+        block: 'night',
+        label: 'causal:' + String(via || 'local'),
+        ...(m ? { model: m } : {}),
+      })
+    }
     // 2026-11-23（D102）：localComplete → gatewayChat 返回的是 { text, ms, model }，
-    // 不是字符串。以前在这里直接 `return { text: out }`，下游 JSON.parse 拿到对象就成了
-    // "[object Object]"，本地判边永远降级成 none。取 .text 再判空。
-    const txt = typeof out === 'string' ? out : String((out && out.text) || '')
+    // 不是字符串。整包塞进 text 时，下游 JSON.parse 得到 "[object Object]"，关系恒为 none。
+    const txt = textOfModelOut(out)
     if (txt.trim()) return { text: txt, judge: 'local' }
   } catch { /* 往下走规则 */ }
   return { text: '', judge: 'rule' }
 }
 
-export async function judgePair(db, a, b, { timeoutMs = 180000, model = '', via = 'local' } = {}) {
+export async function judgePair(db, a, b, { timeoutMs = 180000, model = '', via = 'local', localFn = null } = {}) {
   const system = `你是事件关系判断员。给你 A 和 B 两件事的摘要，判断它们之间是什么关系。
 关系只能是：same（同一件事的不同版本）、continue（同一话题的下一步，不是因果）、cause（A 导致 B）、enable（A 让 B 可能）、prevent（A 阻止了 B）、revise（B 改写/推翻 A 的结论）、resolve（B 把 A 收尾了）、contradict（两件说法冲突）、none（没关系）。
 必须从 A 或 B 的摘要里一字不差抄一句作为证据；抄不出就答 none。
@@ -505,7 +515,7 @@ export async function judgePair(db, a, b, { timeoutMs = 180000, model = '', via 
 只输出 JSON：{"relation":"...","direction":"A_to_B|B_to_A|both","confidence":0~1,"evidence":"...","why":"一句话：你凭什么这么判（想说清是哪一步让你这么想的）"}`
   const text = `A（${String(a.startAt || '').slice(5, 16)}）「${a.title}」\n${String(a.story || '').slice(0, 200)}\n\nB（${String(b.startAt || '').slice(5, 16)}）「${b.title}」\n${String(b.story || '').slice(0, 200)}`
   const t0 = Date.now()
-  const r = await completeBy(db, { system, text, maxTokens: 300, timeoutMs, temperature: 0.1, model, via })
+  const r = await completeBy(db, { system, text, maxTokens: 300, timeoutMs, temperature: 0.1, model, via, localFn })
   const ms = Date.now() - t0
   const out = typeof r === 'string' ? r : (r && r.text) || ''
   const judge = (r && r.judge) || 'rule'

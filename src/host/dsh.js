@@ -23,14 +23,17 @@
  *
  * DSH 破坏性更新时：先跑 `npm run check:host`（mock 宿主，不需要 DSH），
  * 再按报告里的 seam 改这一个文件；改完再跑一次就够。
+ *
+ * 装上之后若传了 onReport：同步安装结束交一次；晚到的 inject 落定再交一次。
+ * 不在每个接缝落定时各交一次。和上一回比版本 / 契约是 host/watch.js 的事。
  */
 
 /** 收信的认件逻辑搬到 host/events.js（立成零件）；这里只转出，保持老 import 不变。 */
 import { HOST_EVENTS } from './events.js'
 export { HOST_EVENTS, messageText, readEvent } from './events.js'
 
-/** 六个接缝的 id，顺序即报告顺序。 */
-export const SEAMS = Object.freeze(['systemPrompt', HOST_EVENTS.preStep, 'session/event', 'webServer', 'services', 'tools', 'commands'])
+/** 九个接缝的 id，顺序即报告顺序。 */
+export const SEAMS = Object.freeze(['systemPrompt', HOST_EVENTS.preStep, HOST_EVENTS.turnStopping, 'llm/stream', 'session/event', 'webServer', 'services', 'tools', 'commands'])
 
 function errorText(e) {
   return String((e && e.message) || e || 'unknown error')
@@ -79,6 +82,7 @@ export function createHost(options = {}) {
   for (const id of SEAMS) seams.set(id, { level: 'unknown', reason: '', contract: '', hits: 0, at: '' })
   let handlerErrors = 0
   let hostVersion = null
+  let installing = false
 
   function mark(id, level, reason = '', contract = '') {
     const prev = seams.get(id)
@@ -86,6 +90,10 @@ export function createHost(options = {}) {
     seams.set(id, rec)
     if (level === 'error' || level === 'degraded') {
       log('[dsh-consciousness-v6] host seam ' + id + ': ' + level + ' — ' + (reason || 'no reason'))
+    }
+    // 同步安装期间先攒着，install 结束统一交一次。晚到的 inject 才在这里交。
+    if (!installing && level !== 'pending' && typeof options.onReport === 'function') {
+      try { options.onReport(report()) } catch { /* 预警失败不影响这一项 */ }
     }
     return rec
   }
@@ -366,18 +374,32 @@ export function createHost(options = {}) {
   // ---------------- 对外 ----------------
 
   function install(ctx, spec = {}) {
+    installing = true
     try { hostVersion = detectVersion(ctx) } catch { hostVersion = null }
     const safe = (id, fn) => {
       try { fn() } catch (e) { mark(id, 'error', '适配层异常：' + errorText(e)) }
     }
-    safe('systemPrompt', () => installSystemPrompt(ctx, spec.systemPrompt))
-    safe(HOST_EVENTS.preStep, () => installListener(HOST_EVENTS.preStep, ctx, spec.preStep, true))
-    safe('session/event', () => installListener('session/event', ctx, spec.sessionEvent, false))
-    safe('webServer', () => installWebServer(ctx, spec.webServer))
-    safe('services', () => installServices(ctx, spec.services))
-    safe('tools', () => installRegistry('tools', ctx, spec.tools, spec.toolGuards, validateTool, 'tools'))
-    safe('commands', () => installRegistry('commands', ctx, spec.commands, null, validateCommand, 'commands'))
-    return report()
+    try {
+      safe('systemPrompt', () => installSystemPrompt(ctx, spec.systemPrompt))
+      safe(HOST_EVENTS.preStep, () => installListener(HOST_EVENTS.preStep, ctx, spec.preStep, true))
+      // 轮尾补一步（2026-11-25）：serial 事件，listener 里 steer 后同一轮再走一步。不是 waterfall，别包 next。
+      safe(HOST_EVENTS.turnStopping, () => installListener(HOST_EVENTS.turnStopping, ctx, spec.turnStopping, false))
+      // 模型吐字的管子（2026-11-25 影子）：waterfall，next() 同步交出 AsyncIterable<StreamChunk>。
+      // 现在只记账、不丢字；真要丢字得另外开开关。
+      safe('llm/stream', () => installListener('llm/stream', ctx, spec.llmStream, true))
+      safe('session/event', () => installListener('session/event', ctx, spec.sessionEvent, false))
+      safe('webServer', () => installWebServer(ctx, spec.webServer))
+      safe('services', () => installServices(ctx, spec.services))
+      safe('tools', () => installRegistry('tools', ctx, spec.tools, spec.toolGuards, validateTool, 'tools'))
+      safe('commands', () => installRegistry('commands', ctx, spec.commands, null, validateCommand, 'commands'))
+    } finally {
+      installing = false
+    }
+    const rep = report()
+    if (typeof options.onReport === 'function') {
+      try { options.onReport(rep) } catch { /* 预警失败不影响安装 */ }
+    }
+    return rep
   }
 
   function report() {

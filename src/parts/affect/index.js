@@ -15,7 +15,7 @@ import { nudgeDeficit } from '../../modules/drive.js'
 import { readAxes } from '../../modules/traits.js'
 import { runBound } from '../../algo/index.js'
 import { planSegments, valueAt, valueAtTime, circadianAt, rhythmAt, stepLoad } from '../../algo/baseline.js'
-import { stepSlow, injectSlow, fastOf, empathyPartsOf, totalOf, coupledF, stepDuty, dutyBiasOf, SLOW_ETA, SLOW_BETA, SLOW_SAT_K, SLOW_SAT_WINDOW_MIN, DUTY_ADD, DUTY_TAU_H, DUTY_THRESHOLD, DUTY_BIAS, DUTY_RELIEF, EMPATHY_KAPPA, EMPATHY_MODE, EMPATHY_HOLD, EMPATHY_DAMPEN, EMPATHY_INVERT_BELOW, EMPATHY_STAND_ABOVE } from '../../algo/emotion.js'
+import { stepSlow, injectSlow, brakeSlow, fastOf, empathyPartsOf, totalOf, coupledF, stepDuty, dutyBiasOf, SLOW_ETA, SLOW_BETA, SLOW_SAT_K, SLOW_SAT_WINDOW_MIN, DUTY_ADD, DUTY_TAU_H, DUTY_THRESHOLD, DUTY_BIAS, DUTY_RELIEF, EMPATHY_KAPPA, EMPATHY_MODE, EMPATHY_HOLD, EMPATHY_DAMPEN, EMPATHY_INVERT_BELOW, EMPATHY_STAND_ABOVE } from '../../algo/emotion.js'
 import { PAD_PRIOR } from '../../algo/affect_dyn.js'
 import { classifyGap, decayCurve, wakeReset, localHour } from '../../algo/sleep.js'
 import { stepWalk } from '../../algo/walk.js'
@@ -32,6 +32,28 @@ export { v4ValenceOf }
 export function writeFastOnly(db, aid, fast, total, at = Date.now()) {
   db.prepare('UPDATE affect_v3 SET fast=?, total=?, fast_at=? WHERE agent_id=?')
     .run(fast, total, new Date(at).toISOString(), aid)
+}
+
+/**
+ * 慢情绪只加一截增量，然后走软限幅。快情绪、总情绪、当场三轴都不碰。
+ * 余温回写走这里，免得绕开「离水位太远就推不动」。
+ * 没有 v3 行时不新建，调用方照样能拿到算出来的 next。
+ */
+export function pushSlow(db, aid, delta, at = Date.now()) {
+  const row = db.prepare('SELECT slow, baseline FROM affect_v3 WHERE agent_id=?').get(aid)
+  const before = row && Number.isFinite(Number(row.slow)) ? Number(row.slow) : 0
+  const baseline = row && Number.isFinite(Number(row.baseline)) ? Number(row.baseline) : 0
+  let band = 0.2
+  try {
+    const v = Number(getParam(db, aid, 'affect.slow.band'))
+    if (Number.isFinite(v)) band = Math.max(0, Math.min(1, v))
+  } catch { /* 读不到就用默认 0.2 */ }
+  const { next, applied } = brakeSlow({ before, delta, baseline, band })
+  if (row && next !== before) {
+    db.prepare('UPDATE affect_v3 SET slow=?, slow_at=? WHERE agent_id=?')
+      .run(next, new Date(at).toISOString(), aid)
+  }
+  return { before, next, applied, baseline, band }
 }
 
 const HOUR_MS = 3600000

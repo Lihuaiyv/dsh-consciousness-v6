@@ -18,6 +18,7 @@ import { startWeChatTyping } from '../modules/wechat_typing.js'
 import { defaultAgentId } from '../modules/conversations.js'
 import { tickExtraction, tickExtractionMerged } from '../modules/extract_queue.js'
 import { runNightly, dueDiaryDays, hasDiaryMaterial } from '../modules/nightly.js'
+import { nightlySweep } from '../modules/intent.js'
 import { repairPending, repairOldDiaries, defaultDiaryChat } from '../modules/diary.js'
 import { getFlag, setFlag, model } from '../kernel.js'
 import { localDay } from '../db.js'
@@ -147,6 +148,14 @@ export function createWorkers(deps) {
         // 关系每天走一次时间：三轴回归基线 + 淡出 / 归档（§5.2）。
         // tick 按「上次见面时间」算绝对目标，一天跑几次结果一样，不会累积扣。
         try { R.tick(d, aid) } catch (e) { __probe('rel-tick-err:' + (e && e.message)) }
+        // 动机库夜整理（2026-11-25）：沉没 / 孤儿 / 同义候选 / 环体检。
+        // 默认关（intent.nightly=off）；只动 status 和记账，不改 text、不删行。
+        try {
+          if (String(getParam(d, aid, 'intent.nightly') || 'off') === 'on') {
+            const sw = nightlySweep(d, aid, { days: 14 })
+            __probe('intent-nightly(' + reason + ') aid=' + aid.slice(0, 8) + ' dormant=' + sw.dormant + ' orphans=' + sw.orphans + ' candidates=' + (sw.candidates || []).length + ' cycles=' + sw.cycles)
+          }
+        } catch (e) { __probe('intent-nightly-err:' + (e && e.message)) }
         const days = dueDiaryDays(d, aid, { hour: DIARY_HOUR, backfillDays: DIARY_BACKFILL_DAYS })
         if (!days.length) continue
         for (const day of days) {

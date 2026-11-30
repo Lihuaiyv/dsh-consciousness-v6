@@ -58,3 +58,4 @@ if (bad.length) {
 }
 
 console.log('目录卫生 ok — 根目录只有入口、源码和约定里的目录')
+console.log('通过 1 / 1')

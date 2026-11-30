@@ -9,6 +9,7 @@ import { now } from './db.js'
 import { event } from './core.js'
 import { markDelivered } from './modules/proactive.js'
 import { proactivePushText } from './features.js'
+import { promptQueued } from './host/prompt.js'
 
 /**
  * @param {object} p
@@ -27,17 +28,11 @@ export async function pushProactiveLine({ db, aid, line, proactiveId, sessionId,
   if (!controller || typeof controller.prompt !== 'function') return { ok: false, reason: 'no_port' }
   if (!line) return { ok: false, reason: 'empty' }
   try {
-    // 宿主 sessionController.prompt(request, signal)：第二个参数是必传的 AbortSignal。
-    // 不传的话宿主内部 signal.throwIfAborted() 会炸（11-03 那条 prompt_failed 就是这么来的）。
-    const signal = typeof AbortSignal.timeout === 'function'
-      ? AbortSignal.timeout(15000)
-      : new AbortController().signal
-    await controller.prompt({
+    await promptQueued(controller, {
       requestId: 'preq_' + Math.random().toString(36).slice(2) + Date.now().toString(36),
       sessionId,
-      mode: 'queue',
-      content: [{ type: 'text', text: proactivePushText(line) }],
-    }, signal)
+      text: proactivePushText(line),
+    })
     // delivered_at 留空：主动推的不算「24 小时没回就被忽略」，等对方真回话再记 answered
     const changed = markDelivered(db, proactiveId)
     try {

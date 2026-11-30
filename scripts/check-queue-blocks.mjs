@@ -75,3 +75,4 @@ if (problems.length) {
   process.exit(1)
 }
 console.log('排队分块门禁通过：' + scanned + ' 个调用点都声明了块')
+console.log('通过 1 / 1')

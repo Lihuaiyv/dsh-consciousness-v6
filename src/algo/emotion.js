@@ -120,6 +120,46 @@ export function injectSlow({ s = 0, e = 0, eta = SLOW_ETA, satN = 0, satK = SLOW
   return Math.round(clamp(out, -1, 1) * 1000) / 1000
 }
 
+/**
+ * 慢情绪的软限幅，只削「这一下又往外多推的那截」。
+ *
+ * 带内（离水位不超过 band）的增量原样留下。
+ * 已经贴着带边、或已经在带外，再往外推时，超出的新的那截只留两成。
+ * 往水位方向拉、以及本来就在带外的那段距离，都不动——水位自己变了，不把人拽回去。
+ * band ≤ 0 表示不限幅。
+ *
+ * @returns {{ next: number, applied: number }} next 是限幅后的慢情绪，applied 是真正写下的增量
+ */
+export function brakeSlow({ before = 0, delta = 0, baseline = 0, band = 0.2 } = {}) {
+  const round3 = (x) => Math.round(x * 1000) / 1000
+  const b0 = clamp(num(before, 0), -1, 1)
+  const base = clamp(num(baseline, 0), -1, 1)
+  const d0 = num(delta, 0)
+  const proposed = clamp(b0 + d0, -1, 1)
+  const width = num(band, 0)
+  if (!(width > 0) || d0 === 0) {
+    return { next: round3(proposed), applied: round3(proposed - b0) }
+  }
+  const pre = b0 - base
+  const post = proposed - base
+  const preOut = Math.max(0, Math.abs(pre) - width)
+  const postOut = Math.max(0, Math.abs(post) - width)
+  const signPost = Math.sign(post) || Math.sign(pre) || 1
+  const signPre = Math.sign(pre) || signPost
+  // 同一侧再往外：原来已经在带外的距离留着，新多出去的只留两成。
+  if (signPost === signPre && postOut > preOut + 1e-12) {
+    const extra = postOut - preOut
+    const next = clamp(base + signPost * (width + preOut + extra * 0.2), -1, 1)
+    return { next: round3(next), applied: round3(next - b0) }
+  }
+  // 一步穿过水位、落到另一侧的带外：带内那段照走，对面多出去的也只留两成。
+  if (signPost !== signPre && postOut > 1e-12) {
+    const next = clamp(base + signPost * (width + postOut * 0.2), -1, 1)
+    return { next: round3(next), applied: round3(next - b0) }
+  }
+  return { next: round3(proposed), applied: round3(proposed - b0) }
+}
+
 /** 总情绪：慢 + 快在慢上的投影 */
 export function totalOf(s = 0, f = 0, kappa = KAPPA) {
   const out = num(s, 0) + num(kappa, KAPPA) * num(f, 0)

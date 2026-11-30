@@ -19,6 +19,19 @@ import fs from 'node:fs'
 const TICK_MS = 50
 const LAG_MS = 1500
 const STAGE_EVERY_MS = 1000
+// 超过这个体积就裁。留下的行数必须让文件明显小于上限，
+// 否则裁完仍贴着 32KB，下一秒追加又超，主线程每秒同步读完整文件再写回去。
+const STAGE_MAX_BYTES = 32 * 1024
+const STAGE_KEEP_LINES = 40
+
+export function compactStageFile(file) {
+  let size = 0
+  try { size = fs.statSync(file).size } catch { return false }
+  if (size <= STAGE_MAX_BYTES) return false
+  const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)
+  fs.writeFileSync(file, lines.slice(-STAGE_KEEP_LINES).join('\n') + '\n')
+  return true
+}
 
 let timer = null
 let probeFn = null
@@ -44,12 +57,7 @@ function writeStage() {
     // 2026-11-22：原来每秒覆盖写一行，卡死恢复后一写就把「卡住时那行」盖掉了，
     // 回看只剩恢复后的现场。改成追加，丢一点空间换回可回看的那几十秒。
     fs.appendFileSync(stageFile, line)
-    try {
-      if (fs.statSync(stageFile).size > 32 * 1024) {
-        const lines = fs.readFileSync(stageFile, 'utf8').split('\n').filter(Boolean)
-        fs.writeFileSync(stageFile, lines.slice(-150).join('\n') + '\n')
-      }
-    } catch { /* 裁剪失败不影响记录 */ }
+    try { compactStageFile(stageFile) } catch { /* 裁剪失败不影响记录 */ }
   } catch { /* 写不进去不影响主线程 */ }
 }
 

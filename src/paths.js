@@ -15,11 +15,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { dshHome } from './host/fs.js'
 
-/** DSH 家目录：环境变量优先，其次当前用户的 ~/.dsh */
+/** DSH 家目录。算法只在 src/host/fs.js，这里转一手，别再写第二份。 */
 export function home() {
-  const env = process.env.DSH_HOME
-  return env && env.trim() ? env.trim() : path.join(os.homedir(), '.dsh')
+  return dshHome()
 }
 
 /** 数据收进插件目录后，库在这里：<plugins>/runtime/consciousness/app.db

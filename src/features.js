@@ -399,7 +399,7 @@ export function backupDrill() {
   const latest = path.join(root, files[files.length - 1])
   let conn
   try {
-    conn = new DatabaseSync(latest, { readOnly: true })
+    conn = new DatabaseSync(latest, { readOnly: true, timeout: 8000 })
     const check = conn.prepare('PRAGMA integrity_check').get()
     const tables = conn.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table'").get().n
     const memories = conn.prepare('SELECT COUNT(*) n FROM memory_items').get().n
@@ -1643,6 +1643,8 @@ export async function chatReply(db, aid, body) {
     // 把这一句也交进去：网页那头是先看这句话再翻三观/记忆，QQ 这边以前只塞了预召回，
     // 检索不知道对方在问什么，捞回来的常跟这句对不上。
     text,
+    // 动机读口只认本会话。不传的话 /chat、微信永远读到空，网页和 QQ 却读得到。
+    conversationId: conv || null,
   }), promptBudget(db))
 
   let reply = ''

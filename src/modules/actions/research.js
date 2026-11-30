@@ -12,8 +12,9 @@
  *   - 模型不可用时退化成「检索 + 摘要」模式，报告里会说明，不假装做过交叉验证。
  */
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
+import { home } from '../../paths.js'
+import { assertResearchWeb, fetchPage, searchPages } from '../../host/web.js'
 import { now } from '../../db.js'
 import { nid } from '../../kernel.js'
 import { canonicalUrl, hostOf, sha256, htmlToText, tokensOf, jaccard, mapLimit, parseJsonLoose, clamp } from './util.js'
@@ -30,8 +31,7 @@ const ASPECTS = ['现状', '原理', '数据', '案例', '风险', '最新进展
 const REFINE = ['最新', '报告 数据', '失败 教训', '教程 步骤', '对比 评测', '政策 监管', '案例 复盘', '专家 观点']
 
 function researchDir() {
-  const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
-  return path.join(home, 'consciousness', 'research')
+  return path.join(home(), 'consciousness', 'research')
 }
 
 function withTimeout(promise, ms, label) {
@@ -125,13 +125,12 @@ function currencyLabel(published) {
 }
 
 async function fetchText(web, url, signal) {
-  const r = await withTimeout(web.fetch({ url }, signal), 25000, '抓取 ' + hostOf(url))
+  const r = await withTimeout(fetchPage(web, url, signal), 25000, '抓取 ' + hostOf(url))
   if (!r) return null
   if (Number(r.statusCode) >= 400) return { ok: false, status: r.statusCode, text: '' }
-  const body = r.body || {}
-  const raw = String(body.content || '')
-  const text = body.kind === 'html' ? htmlToText(raw, { max: 14000 }) : String(raw).slice(0, 14000)
-  const title = body.kind === 'html' ? ((raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '') : ''
+  const raw = String(r.content || '')
+  const text = r.kind === 'html' ? htmlToText(raw, { max: 14000 }) : String(raw).slice(0, 14000)
+  const title = r.kind === 'html' ? ((raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '') : ''
   return { ok: text.length >= 200, status: Number(r.statusCode) || 200, text, title: htmlToText(title, { max: 200 }) }
 }
 
@@ -291,9 +290,7 @@ export async function runResearch(opts) {
   const t0 = Date.now()
   const cleanTopic = String(topic || '').trim()
   if (!cleanTopic) throw new Error('研究主题不能为空')
-  if (!web || typeof web.search !== 'function' || typeof web.fetch !== 'function') {
-    throw new Error('宿主没有提供 web 检索服务（web.search / web.fetch），自由浏览用不了')
-  }
+  assertResearchWeb(web)
   const depthKey = DEPTHS[opts.depth] ? opts.depth : 'standard'
   const depth = DEPTHS[depthKey]
   const cap = Math.max(3, Math.min(24, Number(maxSources) || depth.fetch * 1.6 || 12))
@@ -319,7 +316,7 @@ export async function runResearch(opts) {
     onStep({ phase: 'search', message: '第 ' + (round + 1) + ' 轮检索（' + qs.length + ' 条）' })
     await mapLimit(qs, 3, async (query) => {
       try {
-        const r = await withTimeout(web.search({ query, maxResults: depth.perQuery }, signal), 30000, '检索「' + query + '」')
+        const r = await withTimeout(searchPages(web, query, depth.perQuery, signal), 30000, '检索「' + query + '」')
         for (const s of (r && r.sources) || []) {
           if (!s || !/^https?:/i.test(String(s.url || ''))) continue
           const canon = canonicalUrl(s.url)

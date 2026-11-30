@@ -16,10 +16,10 @@ import crypto from 'node:crypto'
 import { now, localDay, localDayBounds } from '../db.js'
 import { feelIdIn, feelIdsOnDay } from './feel.js'
 import { nid } from '../kernel.js'
-import { cleanLine, cleanUserText } from '../text.js'
+import { cleanLine, cleanUserText, looksLikeRuntimeNoise } from '../text.js'
 import { normalizeSource, toDbRole, normalizeForm } from './fragment_vocab.js'
+import { looksNonHuman } from '../algo/appraise.js'
 import { rebuildMemoryFts as rebuildMemoryFtsRows } from './memory_fields.js'
-import {  } from './sangguan/vweights.js'
 import {
   weekday, diaryContext, diaryTone, diaryOpening, normalizeDiaryText, isPromptEcho, bodyLength,
   buildDiaryV2, diaryParams,
@@ -116,7 +116,11 @@ export function appendTurn(db, aid, input = {}) {
   // snapshot = 写下这一刻的状态截面（由调用方从 buildSnapshot 拿来），没有就是 null。
   // antecedents = 这句话接自哪几条（JSON 数组，只许指更早的碎片），没有就是 null。
   // 注意：这几列都不进 id 指纹——旧句子的 id 一个都不会变。
-  const form = normalizeForm(input.form)
+  // 2026-11-26（D106）：机器消息（system-reminder、子代理任务书、调度提醒、时间戳、审批通报）
+  // 以 form='machine' 进库，不再冒用主人的名字。role 和 id 都不动（id 指纹不含 form），
+  // 「只追加、id 稳」不破；切事/读口按 form 过滤。真实的字照旧 form='text'。
+  let form = normalizeForm(input.form)
+  if (form === 'text' && (looksNonHuman(text) === 'machine' || looksLikeRuntimeNoise(text))) form = 'machine'
   const snapshot = input.snapshot ? (typeof input.snapshot === 'string' ? input.snapshot : JSON.stringify(input.snapshot)) : null
   const antecedents = input.antecedents && input.antecedents.length
     ? (typeof input.antecedents === 'string' ? input.antecedents : JSON.stringify(input.antecedents))

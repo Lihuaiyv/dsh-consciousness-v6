@@ -8,12 +8,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { cloudBackupDir, readOneDriveUserFolder } from './lib/cloud-dir.mjs';
 
 const REPO = path.resolve(import.meta.dirname, '..');
 const WS = path.dirname(REPO);
 const SRC_DB = path.join(WS, 'runtime', 'consciousness', 'backups'); // backup-now 的落地处
 const HOME = process.env.USERPROFILE || process.env.HOME;
-const CLOUD = path.join(HOME, 'OneDrive', '小汐备份');
+const oneDrive = readOneDriveUserFolder();
+if (!oneDrive || !fs.existsSync(oneDrive)) {
+  console.error('OneDrive 没登录，或注册表里的目录不在：' + (oneDrive || '(空)'));
+  console.error('不往用户目录下的 OneDrive 另建。登录的目录在 HKCU\\...\\Accounts\\Personal 的 UserFolder。');
+  process.exit(1);
+}
+const CLOUD = cloudBackupDir(oneDrive);
 const KEEP = 9;
 const dry = process.argv.includes('--dry');
 
@@ -147,6 +154,6 @@ const marker = [
 ].join('\n');
 if (!dry) fs.writeFileSync(path.join(CLOUD, '看这里-哪个是小汐.txt'), marker);
 console.log(dry ? '[dry] 完' : '云端备份完成：' + CLOUD);
-console.log('提示：文件要真上云，OneDrive 客户端得在跑并已登录。');
+console.log('同步根：' + oneDrive);
 // ASCII 汇总行：给只读 ASCII 的 Windows PowerShell 5.1 记日志用，中文在它那儿会乱码
 console.log('OK backup ok snap=' + path.basename(snap) + ' zip=' + (fs.existsSync(zip) ? path.basename(zip) : 'dry') + ' cfg=' + (configZipName || 'dry') + ' at=' + new Date().toISOString());

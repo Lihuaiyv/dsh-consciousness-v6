@@ -25,43 +25,86 @@ function clip(s, n) {
   return t.length > n ? t.slice(0, n) : t
 }
 
-function lastId(conv, agent) {
+function parseFrameLine(line) {
+  let o
+  try { o = JSON.parse(line) } catch { return null }
+  if (typeof o === 'string') { try { o = JSON.parse(o) } catch { return null } }
+  if (!o || typeof o !== 'object') return null
+  return o
+}
+
+// 文件已经 40MB。每轮整份读三遍会把主线程堵住。
+// 进程里只读一次，之后在内存里接着数；新写的那条直接推进去。
+let frameLines = null
+function ensureFrames() {
+  if (frameLines) return
+  frameLines = []
   try {
     const buf = fs.readFileSync(FRAMES, 'utf8')
-    const lines = buf.split('\n').filter((x) => x.trim())
-    // 倒着找：同一条会话 + 同一个 agent 的最后那一帧。
-    // 跨会话会把别人的话当自己的上一帧；跨 agent 会把别人的链接给自己的。
-    for (let i = lines.length - 1; i >= 0; i--) {
-      let o
-      try { o = JSON.parse(lines[i]) } catch { continue }
-      if (typeof o === 'string') { try { o = JSON.parse(o) } catch { continue } }
-      if ((o.conv || null) !== (conv || null)) continue
-      if (agent && o.agent && o.agent !== agent) continue
-      return o.id || null
+    for (const line of buf.split('\n')) {
+      if (!line.trim()) continue
+      const o = parseFrameLine(line)
+      if (o) frameLines.push(o)
     }
-    return null
-  } catch {
-    return null
+  } catch { frameLines = [] }
+}
+
+function sameChain(o, conv, agent) {
+  if ((o.conv || null) !== (conv || null)) return false
+  if (agent && o.agent && o.agent !== agent) return false
+  return true
+}
+
+/** 同一条链的上一帧 id 和已有最大 k。id 取文件里最后一条匹配的，k 取编号最大的（两者可以不是同一条）。 */
+export function chainEnds(frames, conv, agent) {
+  let id = null
+  let seen = false
+  let k = 0
+  for (const o of frames) {
+    if (!sameChain(o, conv, agent)) continue
+    seen = true
+    id = o.id || null
+    if (typeof o.k === 'number' && o.k > k) k = o.k
   }
+  return { id: seen ? id : null, k }
+}
+
+function lastId(conv, agent) {
+  ensureFrames()
+  return chainEnds(frameLines, conv, agent).id
+}
+
+/** 给读口用：和以前整文件扫出来的那一帧是同一条（有 k 取最大，否则取文件里最后一条）。 */
+export function loadedFrames() {
+  ensureFrames()
+  return frameLines
 }
 
 /** 同一条链上**已编号**帧里最大的 k；没有编号的返回 0（老帧不占号）。 */
 function lastK(conv, agent) {
+  ensureFrames()
+  return chainEnds(frameLines, conv, agent).k
+}
+
+/** 只看文件尾巴，确认刚写下的那条。整份重读会把 40MB 再扫一遍。 */
+export function readLastFrameId(file) {
+  const fd = fs.openSync(file, 'r')
   try {
-    const lines = fs.readFileSync(FRAMES, 'utf8').split('\n')
-    let max = 0
-    for (const line of lines) {
-      if (!line.trim()) continue
-      let o
-      try { o = JSON.parse(line) } catch { continue }
-      if (typeof o === 'string') { try { o = JSON.parse(o) } catch { continue } }
-      if ((o.conv || null) !== (conv || null)) continue
-      if (agent && o.agent && o.agent !== agent) continue
-      if (typeof o.k === 'number' && o.k > max) max = o.k
+    const size = fs.fstatSync(fd).size
+    const n = Math.min(size, 65536)
+    const buf = Buffer.alloc(n)
+    fs.readSync(fd, buf, 0, n, size - n)
+    let text = buf.toString('utf8')
+    if (n < size) {
+      const nl = text.indexOf('\n')
+      if (nl >= 0) text = text.slice(nl + 1)
     }
-    return max
-  } catch {
-    return 0
+    const lines = text.split('\n').filter((x) => x.trim())
+    if (!lines.length) return null
+    const o = parseFrameLine(lines[lines.length - 1])
+    return o && o.id ? o.id : null
+  } finally {
+    fs.closeSync(fd)
   }
 }
 
@@ -114,9 +157,11 @@ export function appendTurnFrame(db, aid, { user = '', agent = '', at = null, con
     }
     fs.mkdirSync(path.dirname(FRAMES), { recursive: true })
     fs.appendFileSync(FRAMES, JSON.stringify(rec) + '\n', 'utf8')
-    // 回读校验：写失败是唯一会骗人的失败
-    const back = fs.readFileSync(FRAMES, 'utf8').split('\n').filter(Boolean)
-    const ok = back.length && JSON.parse(back[back.length - 1]).id === id
+    ensureFrames()
+    frameLines.push(rec)
+    // 回读校验：只看尾巴。写失败是唯一会骗人的失败。
+    const ok = readLastFrameId(FRAMES) === id
+    if (!ok) frameLines.pop()
     return ok ? id : null
   } catch {
     return null

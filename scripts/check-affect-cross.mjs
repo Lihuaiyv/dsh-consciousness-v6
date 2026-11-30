@@ -6,6 +6,7 @@ import path from 'node:path'
 import { openDb } from '../src/db.js'
 import { getFlag, writeParam } from '../src/kernel.js'
 import { appraiseTurnNow } from '../src/modules/affect_v4_shadow.js'
+import { brakeSlow } from '../src/algo/emotion.js'
 
 let passed = 0
 function check(name, ok, detail) {
@@ -37,6 +38,24 @@ async function turn(conv, at, j, text = '一句普通的话') {
 }
 const stateOf = (conv) => JSON.parse(getFlag(db, `affect.v4.state|${conv}`) || 'null')
 
+/* 0) 软限幅本身：带内全留，贴边往外只留两成，已经在外面的不拽回来 */
+{
+  const inside = brakeSlow({ before: 0.05, delta: 0.08, baseline: 0, band: 0.2 })
+  check('带内的小余温原样留下', near(inside.next, 0.13) && near(inside.applied, 0.08), inside)
+  const edge = brakeSlow({ before: 0.2, delta: 0.1, baseline: 0, band: 0.2 })
+  check('贴着带边再往外，超出的那截只留两成', near(edge.next, 0.22) && near(edge.applied, 0.02), edge)
+  const cross = brakeSlow({ before: 0.15, delta: 0.1, baseline: 0, band: 0.2 })
+  check('从带内一步跨出去：带里的全留，多出来的只留两成', near(cross.next, 0.21) && near(cross.applied, 0.06), cross)
+  const far = brakeSlow({ before: 0.5, delta: 0.1, baseline: 0, band: 0.2 })
+  check('已经偏出去再往外，只留新增的两成，不拽回带边', near(far.next, 0.52) && far.next > 0.45, far)
+  const back = brakeSlow({ before: 0.5, delta: -0.1, baseline: 0, band: 0.2 })
+  check('从外面往水位走，这一截全留下', near(back.next, 0.4) && near(back.applied, -0.1), back)
+  const off = brakeSlow({ before: 0.5, delta: 0.1, baseline: 0, band: 0 })
+  check('限幅关掉时，增量原样加上', near(off.next, 0.6), off)
+  const flip = brakeSlow({ before: 0.02, delta: -0.15, baseline: 0, band: 0.1 })
+  check('一步穿过水位落到另一侧带外：对面多出去的只留两成', near(flip.next, -0.106), flip)
+}
+
 /* 1) 起点由慢情绪算 */
 setSlow(0.6)
 let r = await turn('cA', T0, { goal_delta: 0, expect_delta: 0, future_delta: 0 })
@@ -47,8 +66,8 @@ setSlow(-0.3)
 r = await turn('cA2', T0, { goal_delta: 0, expect_delta: 0, future_delta: 0 })
 check('慢情绪 -0.3：起点 S0=0.335', near(r.s, 0.335, 0.001), r.s)
 
-/* 2) 会话静默 30 分钟 → 结算余温（正向） */
-setSlow(0.4)
+/* 2) 会话静默 30 分钟 → 结算余温（正向）。起点放在带内，才能看见封顶前的全额。 */
+setSlow(0)
 const baseS = 0.5 + 0.55 * 0.4 // 0.72
 let e = null
 for (let i = 0; i < 4; i++) e = await turn('cB', T0 + i * MIN, { goal_delta: 0.6, expect_delta: 0.3, future_delta: 0.5 })
@@ -164,6 +183,38 @@ for (let i = 0; i < 3; i++) await turn('cE', T0 + i * MIN, { goal_delta: 0.5, ex
 const offSlow = slowOf()
 await turn('cE', T0 + 95 * MIN, { goal_delta: 0, expect_delta: 0, future_delta: 0 })
 check('cross=off：不写余温（慢情绪不动）', near(slowOf(), offSlow, 1e-9), { offSlow, now: slowOf() })
+
+/* 11) 余温走慢情绪软限幅。先把开关拧回来——上一节为了测退路把它关掉了。
+   会话从平着的心情起，余温才做得大；结算前再把心情摆到带边 / 带外，看刹车削的是这一截。 */
+writeParam(db, aid, 'affect.v4.cross', 'on')
+const T6 = T5 + 48 * 60 * MIN
+setSlow(0)
+for (let i = 0; i < 4; i++) await turn('cP', T6 + i * MIN, { goal_delta: 0.6, expect_delta: 0.3, future_delta: 0.5 })
+setSlow(0.2)
+const edgeBefore = slowOf()
+const fastBefore = db.prepare('SELECT fast FROM affect_v3 WHERE agent_id=?').get(aid)?.fast
+await turn('cP', T6 + 95 * MIN, { goal_delta: 0, expect_delta: 0, future_delta: 0 })
+const edgeLast = JSON.parse(getFlag(db, 'affect.v4.cross.last') || '{}')
+const edgeApplied = slowOf() - edgeBefore
+check('贴边再往外：写下的大约是增量的两成，心情不往回掉',
+  edgeLast.d > 0.02 && edgeApplied > 0 && Math.abs(edgeApplied - edgeLast.d * 0.2) < 0.005 && slowOf() >= edgeBefore,
+  { d: edgeLast.d, applied: edgeApplied, before: edgeBefore, after: slowOf() })
+check('余温不改快情绪', fastBefore === db.prepare('SELECT fast FROM affect_v3 WHERE agent_id=?').get(aid)?.fast, { fastBefore })
+
+setSlow(0)
+for (let i = 0; i < 4; i++) await turn('cQ', T6 + 200 * MIN + i * MIN, { goal_delta: 0.6, expect_delta: 0.3, future_delta: 0.5 })
+setSlow(0.5)
+const farBefore = slowOf()
+await turn('cQ', T6 + 200 * MIN + 95 * MIN, { goal_delta: 0, expect_delta: 0, future_delta: 0 })
+check('已经偏出一截：正向余温不会把心情拽回带边', slowOf() > farBefore && slowOf() > 0.45, { before: farBefore, after: slowOf() })
+
+/* 12) 谁造成的不改三根。同一句没成，by 填我或填他，位置一样；选词仍认 by/to。 */
+const T7 = T6 + 400 * MIN
+setSlow(0)
+const missed = { goal_delta: -0.2, expect_delta: 0.1, future_delta: -0.6, severity: 'normal', to: 'none' }
+const byMe = await turn('cByMe', T7, { ...missed, by: 'me' })
+const byOther = await turn('cByOt', T7, { ...missed, by: 'other' })
+check('事情没成：谁造成的不改安/觉/欲', near(byMe.s, byOther.s) && near(byMe.n, byOther.n) && near(byMe.d, byOther.d), { byMe, byOther })
 
 db.close()
 try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}

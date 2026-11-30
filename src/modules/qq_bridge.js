@@ -26,6 +26,8 @@ import { latestFeel, feelLineOf, feelNowLine, FEEL_TRIGGER } from './feel.js'
 import { getParam } from '../kernel.js'
 import { now } from '../db.js'
 import { writeChatTurnRow } from './turn_write.js'
+import { qqBridge as qqBridgeService } from '../host/services.js'
+import { listen, canInject, injectOne, canEffect, runEffect, hasSection, mountSection } from '../host/bus.js'
 
 export const QQ_SESSION_PREFIX = 'qq-'
 
@@ -306,10 +308,7 @@ export function attachQQFeelProvider(opts = {}) {
     }
   }
 
-  const apiOf = () => {
-    try { if (typeof ctx.get === 'function') { const a = ctx.get('qqBridge'); if (a) return a } } catch { /* ignore */ }
-    try { return ctx.qqBridge || null } catch { return null }
-  }
+  const apiOf = () => qqBridgeService(ctx)
   const PROVIDER_NAME = 'dsh-consciousness'
   let dispose = null
   let registered = false
@@ -336,10 +335,10 @@ export function attachQQFeelProvider(opts = {}) {
   if (!ensure()) {
     // qqBridge 是桥接插件 provide 出来的服务：Cordis 里要用 inject 才看得见，
     // 它比我们晚加载时 inject 也会等到它起来（比轮询更准）。
-    if (typeof ctx.inject === 'function') {
+    if (canInject(ctx)) {
       try {
-        ctx.inject(['qqBridge'], (child) => {
-          const api = child && child.qqBridge
+        injectOne(ctx, 'qqBridge', (child) => {
+          const api = qqBridgeService(child)
           if (api) registerWith(api)
         })
       } catch { /* 退回轮询 */ }
@@ -351,7 +350,7 @@ export function attachQQFeelProvider(opts = {}) {
       if (retryTimer && typeof retryTimer.unref === 'function') retryTimer.unref()
     }
     retry(40)
-    try { ctx.on('agent/created', () => { ensure() }) } catch { /* 挂不上也不影响主流程 */ }
+    try { listen(ctx, 'agent/created', () => { ensure() }) } catch { /* 挂不上也不影响主流程 */ }
   }
   return {
     attached: registered,
@@ -428,7 +427,7 @@ export function attachQQBridge(opts = {}) {
       })
 
       // Step 2：给这个会话挂渠道段（人格包由全局段负责，不在这里重复）。
-      const agentCtx = (this && this.systemPrompt && typeof this.systemPrompt.section === 'function') ? this : null
+      const agentCtx = hasSection(this) ? this : null
       if (!agentCtx) {
         // 探针：agent/created 的签名是 (this: Scoped<Agent>, payload)，理论上 this 就是会话 ctx。
         // 万一宿主不绑 this，这里会留痕，否则就是「人格包在、渠道段静默没有」——最难查的那种。
@@ -440,7 +439,7 @@ export function attachQQBridge(opts = {}) {
       }
       if (registeredAgents.has(agentCtx)) return
       try {
-        agentCtx.systemPrompt.section({
+        mountSection(agentCtx, {
           name: QQ_SECTION_NAME,
           order: QQ_SECTION_ORDER,
           // 每次组装都重新认一遍，不把身份冻在创建那一刻：
@@ -467,9 +466,9 @@ export function attachQQBridge(opts = {}) {
   try {
     // 优先走 ctx.effect：插件热重载 / 卸载时 Cordis 自动摘监听。
     // 只把它记在局部变量里是不够的——重载一次就会多一个监听，同一条 agent/created 写两遍事件。
-    const ret = typeof ctx.effect === 'function'
-      ? ctx.effect(() => ctx.on('agent/created', handle))
-      : ctx.on('agent/created', handle)
+    const ret = canEffect(ctx)
+      ? runEffect(ctx, () => listen(ctx, 'agent/created', handle))
+      : listen(ctx, 'agent/created', handle)
     if (typeof ret === 'function') dispose = ret
     else if (ret && typeof ret.dispose === 'function') dispose = () => ret.dispose()
   } catch (e) {
@@ -644,10 +643,10 @@ export function attachQQIngest(opts = {}) {
 
   let dispose = null
   try {
-    if (typeof ctx.effect === 'function') {
-      const ret = ctx.effect(() => {
-        const a = ctx.on('qqbridge:inbound', onInbound)
-        const b = ctx.on('qqbridge:outbound', onOutbound)
+    if (canEffect(ctx)) {
+      const ret = runEffect(ctx, () => {
+        const a = listen(ctx, 'qqbridge:inbound', onInbound)
+        const b = listen(ctx, 'qqbridge:outbound', onOutbound)
         return () => {
           try { if (typeof a === 'function') a() } catch { /* ignore */ }
           try { if (typeof b === 'function') b() } catch { /* ignore */ }
@@ -656,8 +655,8 @@ export function attachQQIngest(opts = {}) {
       if (typeof ret === 'function') dispose = ret
       else if (ret && typeof ret.dispose === 'function') dispose = () => ret.dispose()
     } else {
-      const a = ctx.on('qqbridge:inbound', onInbound)
-      const b = ctx.on('qqbridge:outbound', onOutbound)
+      const a = listen(ctx, 'qqbridge:inbound', onInbound)
+      const b = listen(ctx, 'qqbridge:outbound', onOutbound)
       dispose = () => {
         try { if (typeof a === 'function') a() } catch { /* ignore */ }
         try { if (typeof b === 'function') b() } catch { /* ignore */ }

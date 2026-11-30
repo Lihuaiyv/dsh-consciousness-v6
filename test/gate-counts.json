@@ -1,0 +1,389 @@
+{
+  "files": [
+    {
+      "file": "test/gate-runner.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 13
+    },
+    {
+      "file": "test/intent.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 63
+    },
+    {
+      "file": "test/plan-climb.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 31
+    },
+    {
+      "file": "test/intent-prompt.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 37
+    },
+    {
+      "file": "test/intent-causal-judge.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 25
+    },
+    {
+      "file": "test/intent-judge.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 13
+    },
+    {
+      "file": "test/intent-judge-gap.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 16
+    },
+    {
+      "file": "test/intent-merge.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 19
+    },
+    {
+      "file": "test/intent-vec.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 27
+    },
+    {
+      "file": "test/run-inline.mjs",
+      "timeoutMs": 600000,
+      "expect": 560
+    },
+    {
+      "file": "scripts/check-paths.mjs",
+      "timeoutMs": 120000,
+      "expect": 1
+    },
+    {
+      "file": "scripts/check-event-recall.mjs",
+      "timeoutMs": 60000,
+      "expect": 4
+    },
+    {
+      "file": "scripts/check-event-write.mjs",
+      "timeoutMs": 60000,
+      "expect": 9
+    },
+    {
+      "file": "scripts/check-event-batch.mjs",
+      "timeoutMs": 60000,
+      "expect": 11
+    },
+    {
+      "file": "scripts/check-event-cut-gate.mjs",
+      "timeoutMs": 60000,
+      "expect": 15
+    },
+    {
+      "file": "scripts/check-quote-pin.mjs",
+      "timeoutMs": 60000,
+      "expect": 13
+    },
+    {
+      "file": "scripts/check-events-v2.mjs",
+      "timeoutMs": 60000,
+      "expect": 20
+    },
+    {
+      "file": "scripts/check-event-cut-v2.mjs",
+      "timeoutMs": 60000,
+      "expect": 25
+    },
+    {
+      "file": "scripts/check-event-causal.mjs",
+      "timeoutMs": 60000,
+      "expect": 48
+    },
+    {
+      "file": "scripts/check-turn-write.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
+    },
+    {
+      "file": "scripts/check-forget-cascade.mjs",
+      "timeoutMs": 60000,
+      "expect": 4
+    },
+    {
+      "file": "scripts/check-candidate-pool.mjs",
+      "timeoutMs": 60000,
+      "expect": 7
+    },
+    {
+      "file": "scripts/check-hygiene.mjs",
+      "timeoutMs": 60000,
+      "expect": 1
+    },
+    {
+      "file": "scripts/check-imports.mjs",
+      "timeoutMs": 60000,
+      "expect": 1
+    },
+    {
+      "file": "scripts/check-local-queue.mjs",
+      "timeoutMs": 60000,
+      "expect": 16
+    },
+    {
+      "file": "test/local-gateway.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 25
+    },
+    {
+      "file": "scripts/check-local-gateway.mjs",
+      "timeoutMs": 60000,
+      "expect": 16
+    },
+    {
+      "file": "scripts/check-host-queue.mjs",
+      "timeoutMs": 60000,
+      "expect": 14
+    },
+    {
+      "file": "scripts/check-queue-blocks.mjs",
+      "timeoutMs": 60000,
+      "expect": 1
+    },
+    {
+      "file": "scripts/check-refine-queue.mjs",
+      "timeoutMs": 60000,
+      "expect": 7
+    },
+    {
+      "file": "scripts/check-frame-line.mjs",
+      "timeoutMs": 60000,
+      "expect": 6
+    },
+    {
+      "file": "scripts/check-appraise-turn.mjs",
+      "timeoutMs": 60000,
+      "expect": 19
+    },
+    {
+      "file": "scripts/check-affect-chain-e2e.mjs",
+      "timeoutMs": 120000,
+      "expect": 19
+    },
+    {
+      "file": "scripts/check-affect-delta.mjs",
+      "timeoutMs": 60000,
+      "expect": 59
+    },
+    {
+      "file": "scripts/check-affect-cross.mjs",
+      "timeoutMs": 60000,
+      "expect": 33
+    },
+    {
+      "file": "scripts/check-affect-live.mjs",
+      "timeoutMs": 60000,
+      "expect": 9
+    },
+    {
+      "file": "scripts/check-affect-sphere.mjs",
+      "timeoutMs": 60000,
+      "expect": 20
+    },
+    {
+      "file": "scripts/check-affect-total.mjs",
+      "timeoutMs": 60000,
+      "expect": 17
+    },
+    {
+      "file": "scripts/check-daily-fallback.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
+    },
+    {
+      "file": "scripts/check-fragment-fallback.mjs",
+      "timeoutMs": 60000,
+      "expect": 3
+    },
+    {
+      "file": "scripts/check-self-recall.mjs",
+      "timeoutMs": 60000,
+      "expect": 13
+    },
+    {
+      "file": "scripts/check-inject-budget.mjs",
+      "timeoutMs": 60000,
+      "expect": 6
+    },
+    {
+      "file": "scripts/check-planner.mjs",
+      "timeoutMs": 60000,
+      "expect": 7
+    },
+    {
+      "file": "scripts/check-forget-intent.mjs",
+      "timeoutMs": 60000,
+      "expect": 15
+    },
+    {
+      "file": "scripts/check-channel-events.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
+    },
+    {
+      "file": "scripts/check-dedupe.mjs",
+      "timeoutMs": 60000,
+      "expect": 2
+    },
+    {
+      "file": "test/heat-on-use.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 6
+    },
+    {
+      "file": "test/anchor-cooldown.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 4
+    },
+    {
+      "file": "test/read-port.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 6
+    },
+    {
+      "file": "test/presence-summary.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 56
+    },
+    {
+      "file": "test/feel-turn-scope.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 8
+    },
+    {
+      "file": "test/heartnote-lanes.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 17
+    },
+    {
+      "file": "scripts/check-event-causal-v2.mjs",
+      "timeoutMs": 60000,
+      "expect": 10
+    },
+    {
+      "file": "test/host-files.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 23
+    },
+    {
+      "file": "test/host-watch.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 28
+    },
+    {
+      "file": "scripts/check-event-candidate-v2.mjs",
+      "timeoutMs": 60000,
+      "expect": 6
+    },
+    {
+      "file": "test/shadow-frame-channel.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 9
+    },
+    {
+      "file": "test/frame-sentences.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 11
+    },
+    {
+      "file": "test/chain.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 21
+    },
+    {
+      "file": "test/frame-chain.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 38
+    },
+    {
+      "file": "test/frame-read.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 10
+    },
+    {
+      "file": "test/host-reasoning-stats.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 9
+    },
+    {
+      "file": "test/db-busy-stage.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 2
+    },
+    {
+      "file": "test/frame-file-tail.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 2
+    },
+    {
+      "file": "test/plan-time.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 4
+    },
+    {
+      "file": "test/plan-stub.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 15
+    },
+    {
+      "file": "test/plan-reopen.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 19
+    },
+    {
+      "file": "test/plan-stage.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 34
+    },
+    {
+      "file": "test/motivation-guard.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 68
+    },
+    {
+      "file": "test/material-order.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 7
+    },
+    {
+      "file": "test/cloud-dir.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 6
+    },
+    {
+      "file": "test/motivation-steer.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 31
+    },
+    {
+      "file": "test/confluence.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 89
+    },
+    {
+      "file": "test/voice-tools.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 21
+    },
+    {
+      "file": "test/acoustics.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 25
+    },
+    {
+      "file": "test/voice-baseline.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 22
+    },
+    {
+      "file": "test/voice-service.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 15
+    }
+  ]
+}

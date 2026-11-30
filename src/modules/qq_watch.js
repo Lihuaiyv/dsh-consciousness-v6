@@ -8,7 +8,7 @@
  * 页面渲染在 client.js（设置 → QQ 通道 → 接线），HTTP 口是 GET /v1/qq/watch。
  */
 import fs from 'node:fs'
-import { defaultFileSeam, dshHome as homeOfDsh } from '../host/fs.js'
+import { defaultFileSeam, dshHome as homeOfDsh, qqBridgeDir, readJsonFile } from '../host/fs.js'
 import { bindingOf } from './binding.js'
 import { parseChatKey, chatKeyOfSessionId, conversationIdOf, loadSessionMap } from './qq_bridge.js'
 
@@ -53,12 +53,13 @@ function mtimeMsOf(file) {
  * opts 只给测试用：`{ dir, pid, at }`（生产不传）。
  */
 export function qqBridgeHealth(opts = {}) {
-  const base = opts.dir ? String(opts.dir) : dshHome() + '/qq-bridge'
+  const base = qqBridgeDir(opts.dir)
   const nowMs = Number(opts.at) || Date.now()
   const selfPid = opts.pid == null ? process.pid : Number(opts.pid)
   const out = { dir: base, online: null, updated_at: '', pid: null, uptime: null, trace_at: '', activity_at: '', fresh: false, local: false, alive: false, age_sec: null, sessions: 0 }
   try {
-    const rt = JSON.parse(fs.readFileSync(base + '/qq-runtime.json', 'utf8'))
+    const rt = readJsonFile(base + '/qq-runtime.json')
+    if (!rt) throw new Error('no runtime')
     const at = Number(rt.updatedAt) || 0
     out.online = !!rt.botOnline
     out.updated_at = at ? new Date(at).toISOString() : ''

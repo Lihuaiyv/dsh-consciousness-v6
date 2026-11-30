@@ -76,3 +76,4 @@ if (hits.length) {
 }
 
 console.log('路径闸 ok — ' + files.length + ' 个文件里没有写死的绝对路径')
+console.log('通过 1 / 1')

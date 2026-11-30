@@ -27,11 +27,11 @@
  */
 
 export const SOURCES = ['owner', 'self', 'other', 'world']
-export const FORMS = ['text', 'voice', 'image', 'file', 'data']
+export const FORMS = ['text', 'voice', 'image', 'file', 'data', 'machine']
 
 /** 人类可读的名字，给页面和文档用。 */
 export const SOURCE_LABEL = { owner: '主人', self: '我', other: '其他人', world: '世界' }
-export const FORM_LABEL = { text: '文字', voice: '声音', image: '图', file: '文件', data: '数据' }
+export const FORM_LABEL = { text: '文字', voice: '声音', image: '图', file: '文件', data: '数据', machine: '机器消息' }
 
 // 老词 → 新词。agent 也是「我」（我主动发出去的），归 self。
 const ALIAS = {

@@ -20,7 +20,8 @@
 import { getParam, getFlag, setFlag, clearFlag, model as kernelModel } from '../kernel.js'
 // 2026-11-23：链的账（设计-链与块 v2）。只写账，不碰情绪计算。
 import { beginRun, step, endRun } from './affect_chain.js'
-import { infer, shouldCloseFrame, extendFrame, advanceState, deltasOf, applyShock, valenceOf, byAdjustedD } from '../algo/affect_v4.js'
+import { infer, shouldCloseFrame, extendFrame, advanceState, deltasOf, applyShock, valenceOf } from '../algo/affect_v4.js'
+import { pushSlow } from '../parts/affect/index.js'
 import { localComplete } from './local_llm.js'
 import { hostComplete } from './host_llm.js'
 import { mark as markLoop } from './loop_watch.js'
@@ -228,6 +229,8 @@ export function buildMaterial(db, aid, text = '', { quotes = MATERIAL_QUOTES, su
         : db.prepare('SELECT text FROM affair_rows WHERE agent_id=? ORDER BY rowid DESC LIMIT ?').all(aid, Math.max(1, summaries))
     } catch { fromRows = [] } // 老库/内存库没有这张表
     if (fromRows.length) {
+      // 查询是新的在前。翻成从旧到新再推进去。
+      // 这里不能再翻一次：读的人用 slice(-3) 取末尾，末尾必须是最近的那几件。
       for (const r of fromRows.reverse()) {
         const s = String(r.text || '').replace(/\n+/g, ' / ').trim()
         if (s && !seen.has(s)) { seen.add(s); out.summaries.push(s) }
@@ -235,7 +238,6 @@ export function buildMaterial(db, aid, text = '', { quotes = MATERIAL_QUOTES, su
     }
     // 2026-11-22 主人定：「没有 affair_rows 就退回影子表 summary」这条兜底删掉。
     // 影子表里存的已经是前置原文，退回去还是同一份；没有表就空着，不拿别的表顶。
-    out.summaries.reverse()
   } catch { /* 空 */ }
   const t = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 120)
   if (t && !out.quotes.includes(t)) {
@@ -607,10 +609,6 @@ function v4Opts(db, aid) {
     // 情绪惯性（2026-11-21）：一轮里 S 最多挪多少；坏了可以砸深一点，好了回暖慢一点。
     stepUp: Math.max(0, num('affect.v4.dyn.step.up', 0.18)),
     stepDown: Math.max(0, num('affect.v4.dyn.step.down', 0.35)),
-    // 2026-11-20：是谁造成的（by）对「想要」那根的调制力度。
-    // 只在事情没成（future_delta<0）时起作用：别人害我，劲儿有处使，往零拉；
-    // 我 / 外面造成的，没处使，往更闷那边推。好结果一律不碰——自己做成了也该有劲。
-    byW: Math.max(0, Math.min(1, num('affect.v4.by.w', 0.2))),
     hold: {
       s: Math.max(0, num('affect.v4.dyn.s.hold', gHold)),
       n: Math.max(0, num('affect.v4.dyn.n.hold', 0)),
@@ -642,6 +640,7 @@ function v4Opts(db, aid) {
     crossShock: Math.max(0, num('affect.v4.cross.shock', 0.05)),
     crossIdleMin: Math.max(1, num('affect.v4.cross.idleMin', 90)),
     crossMaxAgeH: Math.max(2, num('affect.v4.cross.maxAgeH', 24)),
+    crossHalfH: Math.max(1, num('affect.v4.cross.halfH', 4)),
   }
 }
 
@@ -921,8 +920,7 @@ function nextPosition(prev, judgment, now, opt, base = null) {
   // 同一类好事反复来，反应应该趋近于零，不该留一半。
   const damp = Math.max(0.2, Math.pow(0.75, Math.max(0, dStreak - 1)))
   if (damp < 1) delta.d = dNow * damp
-  // 是谁造成的，只改「想要」这一根，而且只改事情没成的那一侧（见 algo 的 byAdjustedD）。
-  delta.d = byAdjustedD(delta.d, judgment && judgment.by, opt && opt.byW)
+  // 谁造成的、冲谁，只交给选词，不回头改这一下的数。公式 byAdjustedD 还在，这条路不调用。
   const b = base || { s: 0.5, n: 0.15, d: 0.5 }
   // 被通天砸过的这一段：维持窗拉到 1~2 小时、疲劳窗也拉长，让它真的在谷底/顶上待一会儿。
   // 现实里的重击不是半小时就翻篇的。
@@ -1048,7 +1046,7 @@ function settleWarmth(db, aid, conversationId, prev, opt, now) {
     const wLen = prev.shock ? 1 : Math.min(1, 0.3 + 0.7 * Math.min(3, turns - 1) / 3)
     // 余温本该在会话结束时就渗进去；结算发生在下一次开口，隔了几个小时就按 4h 半衰期折掉。
     const idleH = Math.max(0, (now - lastMs) / 3600000)
-    const decayF = Math.pow(0.5, idleH / 4)
+    const decayF = Math.pow(0.5, idleH / Math.max(1, Number(opt.crossHalfH) || 4))
     let d = Math.max(-cap, Math.min(cap, opt.crossW * warm)) * wLen * decayF
     const day = new Date(now).toLocaleDateString('sv-SE')
     let sum = 0
@@ -1059,17 +1057,17 @@ function settleWarmth(db, aid, conversationId, prev, opt, now) {
     } catch { sum = 0 }
     const allow = Math.max(0, opt.crossDay) - Math.abs(sum)
     if (Math.abs(d) > allow) d = Math.sign(d) * allow
-    const next = Math.max(-1, Math.min(1, slow + d))
-    if (next !== slow) {
-      db.prepare('UPDATE affect_v3 SET slow=?, slow_at=? WHERE agent_id=?').run(next, new Date(now).toISOString(), aid)
-    }
-    setFlag(db, CROSS_DAY_FLAG, JSON.stringify({ day, sum: sum + d }))
+    // 增量交给慢情绪自己的软限幅。带内全留；贴边再往外只留两成。不在这里直接改 slow。
+    const pushed = pushSlow(db, aid, d, now)
+    const next = pushed.next
+    const applied = pushed.applied
+    setFlag(db, CROSS_DAY_FLAG, JSON.stringify({ day, sum: sum + applied }))
     setFlag(db, 'affect.v4.cross.last', JSON.stringify({
       at: new Date(now).toISOString(), conv: conversationId ? String(conversationId) : '',
-      from: slow, to: next, d, warm, cap, shock: !!prev.shock,
+      from: slow, to: next, d, applied, warm, cap, shock: !!prev.shock,
       endWarm: Math.round(endWarm * 1000) / 1000, peakWarm: Math.round(peakWarm * 1000) / 1000,
     }))
-    return { from: slow, to: next, d }
+    return { from: slow, to: next, d, applied }
   } catch { return null }
 }
 
@@ -1159,6 +1157,16 @@ export async function summarizeAffairs(db, aid, { conversationId = null, complet
     lastMark = Date.now()
     const run = typeof complete === 'function' ? complete : null
     let t = ''
+    // 2026-11-25：总结也走思考档 + 记账（跟判断层同一套做法）。
+    // 为什么：总结原来走 chat，压根没传 reasoningEffort，宿主一律填默认 high；
+    // 真库 467 次 summarize 平均 5 秒、最长 24.8 秒，但思考量一个字都没记过——没数就没法调。
+    // 档位每次现读，改参数不用再动代码；写空串 = 不传档 = 宿主默认。
+    const summaryEffort = (() => {
+      const s = String(getParam(db, aid, 'affect.v4.summary.effort') || '').trim()
+      return /^[a-z][a-z0-9_-]{1,20}$/i.test(s) ? s : ''
+    })()
+    const sumStat = {}
+    const sumExtra = { reasoningEffort: summaryEffort || '', stats: sumStat }
     if (run) {
       try { t = await run({ system: sys, text, maxTokens: 800 }) } catch (e) {
         try { setFlag(db, 'affect.v4.summary.diag', JSON.stringify({ why: 'inject-err', msg: String((e && e.message) || e).slice(0, 160), at: new Date().toISOString() })) } catch { /* 诊断失败不影响 */ }
@@ -1170,7 +1178,7 @@ export async function summarizeAffairs(db, aid, { conversationId = null, complet
       try {
         t = await hostComplete(db, {
           agent: String(aid || ''), lane: cid, label: 'affect:summary', timeoutMs: 15000, priority: 3,
-          complete: () => kernelModel.chat([{ role: 'system', content: sys }, { role: 'user', content: text }], 2000, false),
+          complete: () => kernelModel.chat([{ role: 'system', content: sys }, { role: 'user', content: text }], 2000, false, 0.2, sumExtra),
         })
       } catch (e) {
         truncated = !!(e && e.truncated)
@@ -1182,7 +1190,7 @@ export async function summarizeAffairs(db, aid, { conversationId = null, complet
         try {
           t = await hostComplete(db, {
             agent: String(aid || ''), lane: cid, label: 'affect:summary:retry', timeoutMs: 15000, priority: 3,
-            complete: () => kernelModel.chat([{ role: 'system', content: sys }, { role: 'user', content: text }], 2000, false),
+            complete: () => kernelModel.chat([{ role: 'system', content: sys }, { role: 'user', content: text }], 2000, false, 0.2, sumExtra),
           })
         } catch { /* 重试也失败就走本地 */ }
       }
@@ -1208,6 +1216,16 @@ export async function summarizeAffairs(db, aid, { conversationId = null, complet
       ms: Date.now() - lastMark,
     })
     lastMark = Date.now()
+    // 2026-11-25：把这一次总结想了多少落一格——跟判断层的 affect.v4.judge.think 同一套。
+    // 没有这条，调思考档就是蒙：真库 467 次 summarize 只有毫秒，没有思考字数。
+    try {
+      setFlag(db, 'affect.v4.summary.think', JSON.stringify({
+        at: new Date().toISOString(), ok: !!String(t || '').trim(), effort: summaryEffort || '',
+        reasoningChars: Number.isFinite(sumStat.reasoningChars) ? sumStat.reasoningChars : null,
+        outputChars: Number.isFinite(sumStat.outputChars) ? sumStat.outputChars : null,
+        finish: sumStat.finish || '', ms: Number(sumStat.ms) || 0, maxTokens: 2000,
+      }))
+    } catch { /* 记账失败不影响总结 */ }
     // 2026-11-20：改成要 JSON（events + motive/motive_why/step/step_why）。
     // 模型不按格式回就退回纯文本——别因为换了格式把 summary 弄坏。
     const four = { motive: '', motive_why: '', step: '', step_why: '' }
@@ -1263,6 +1281,12 @@ export async function summarizeAffairs(db, aid, { conversationId = null, complet
   } catch { return '' }
 }
 
+/** 判断层这一次用的思考档。没登记或写歪就当没传，宿主会自己填默认 high。 */
+function judgeEffortOf(db, aid) {
+  const s = String(getParam(db, aid, 'affect.v4.judge.effort') || '').trim()
+  return /^[a-z][a-z0-9_-]{1,20}$/i.test(s) ? s : ''
+}
+
 /** 这一轮（回复前）：拼事帧 + 判断层 + 情绪，各落一行（rules=provisional，model=最终）。
  *  回复前不再补总结（2026-11-17）：总结走宿主、回复后异步就能写；缺一轮用「（新事）」，不拖回复。 */
 export async function appraiseTurnNow(db, aid, { text = '', turnId = null, conversationId = null, now = Date.now(), complete = null, judgmentOverride = null, requiredKeys = null, onJudge = null } = {}) {
@@ -1279,10 +1303,7 @@ export async function appraiseTurnNow(db, aid, { text = '', turnId = null, conve
     const n = Number(getParam(db, aid, 'affect.v4.judge.maxTokens'))
     return Number.isFinite(n) && n >= 100 ? Math.floor(n) : 3000
   })()
-  const judgeEffort = (() => {
-    const s = String(getParam(db, aid, 'affect.v4.judge.effort') || '').trim()
-    return /^[a-z][a-z0-9_-]{1,20}$/i.test(s) ? s : ''
-  })()
+  const judgeEffort = judgeEffortOf(db, aid)
   // 每步耗时的基准：上一步记完的时刻。这样「这一步花多久」= 现在 - 上一步，
   // 包含真正的工作时间（打点紧跟在动作后面）。
   let lastMark = now
@@ -1426,8 +1447,8 @@ export async function appraiseTurnNow(db, aid, { text = '', turnId = null, conve
       judgment: { ...jr, judge: 'rules', ...(posR ? { dyn: posR.dyn } : {}) },
     })
     const mat = frame.material || {}
-    // 2026-11-22：上下文三行（隔多久 / 第几轮 / 我上一轮什么状态）。默认 off = 影子期，
-    // 只写进 frame、不改判断层输入；验过再开。开关 `affect.v4.frame.ctx`。
+    // 上下文三行（隔多久 / 第几轮 / 我上一轮什么状态）。
+    // kernel 里 `affect.v4.frame.ctx` 默认 on（2026-11-22 主人定）。off 才退回不读这三行。
     const ctxOn = String(getParam(db, aid, 'affect.v4.frame.ctx') || 'off') !== 'off'
     // 2026-11-23 主人定：原话取「再往前三条」，带「对方：/我：」标识。
     // 注意 mat.lines 末尾两条正好是「这一句」和「我上一句」——上面已各给一行，
@@ -1767,32 +1788,42 @@ export async function appraiseTurnNow(db, aid, { text = '', turnId = null, conve
 
 // ── 状态 ────────────────────────────────────────────────
 const reflexJobs = new Map()      // "aid|turnId" → 这一轮判断层的任务
-const lastTurnCtx = new Map()     // aid → { text, turnId, conversationId }
+const lastTurnCtx = new Map()     // "aid|sid:<会话>" → { sid, text, turnId, conversationId }
 const settledTurns = new Set()    // 算成的轮次（turn/end 查它）
 const completedTurns = new Map()  // 算成的轮次（close 查它）
 const missReported = new Set()    // 「没算成」同一轮只记一笔
 const jobKey = (aid, turnId) => String(aid || '') + '|' + String(turnId || '')
+/** 2026-11-26：这一轮的上下文按「意识体 + 会话」存——一个意识体开两个窗口时不能互相覆盖。 */
+const lastTurnKey = (aid, sid) => String(aid || '') + '|sid:' + String(sid || '')
 const trimTo = (m, n) => { if (m.size > n) m.delete(m.keys().next().value) }
 
 // ── ① 原料：preStep 把这一轮记下来 ─────────────────────────
-export function rememberTurnContext(aid, { text = '', turnId = null, conversationId = null } = {}) {
+export function rememberTurnContext(aid, { sid = null, text = '', turnId = null, conversationId = null } = {}) {
   try {
     if (!aid || !turnId) return false
-    lastTurnCtx.set(String(aid), { text: String(text || ''), turnId: String(turnId), conversationId })
+    lastTurnCtx.set(lastTurnKey(aid, sid), {
+      sid: sid ? String(sid) : null,
+      text: String(text || ''), turnId: String(turnId), conversationId,
+    })
+    trimTo(lastTurnCtx, 200)
     return true
   } catch { return false }
 }
 
 // ── ② 发：把判断层发出去，不等 ────────────────────────────
-export function startReflex(db, { aid = null, text = '', turnId = null, conversationId = null } = {}) {
+export function startReflex(db, { aid = null, sid = null, text = '', turnId = null, conversationId = null } = {}) {
   try {
     if (String(getParam(db, aid, 'affect.v4.judge.split') || 'off') !== 'on') return null
     const t = String(text || '').trim()
     if (!t || !turnId) return null
     const key = jobKey(aid, turnId)
     if (reflexJobs.has(key)) return key
-    // 同一个人上一轮的 pending 已经没人要了（那一轮的 close 不会来了），清掉省内存。
-    for (const k of reflexJobs.keys()) if (k.startsWith(String(aid || '') + '|') && k !== key) reflexJobs.delete(k)
+    // 同一个会话里更早的 pending 已经没人要了（那一轮的 close 不会来了），清掉省内存。
+    // 别的会话的 pending 一个都不许碰——那是另一个窗口正在跑的反射。
+    for (const [k, j] of reflexJobs) {
+      if (k === key) continue
+      if (j && String(j.aid || '') === String(aid || '') && String(j.sid || '') === String(sid || '')) reflexJobs.delete(k)
+    }
 
     // 料只给三样：正在发生的事 / 我上一句 / 当下这一句。理解用的那几段不给。
     const affairs = (() => { try { return readAffairs(db, conversationId) } catch { return '' } })()
@@ -1803,14 +1834,17 @@ export function startReflex(db, { aid = null, text = '', turnId = null, conversa
       '【当下】对方刚说：' + t.slice(0, 300),
     ].filter(Boolean).join('\n')
 
-    const job = { at: Date.now(), judgment: null, err: '', consumed: false, armed: false, text: t, conversationId, turnId }
+    const job = { at: Date.now(), aid: String(aid || ''), sid: sid ? String(sid) : null, judgment: null, err: '', consumed: false, armed: false, text: t, conversationId, turnId }
     reflexJobs.set(key, job)
     // 额度 3000、不设超时：压额度并不能让它少想，只会把额度想光、正文写不出来（实测 ok=0）。
     job.promise = hostComplete(db, {
       agent: String(aid || ''), lane: conversationId ? String(conversationId) : '',
       label: 'affect:reflex', timeoutMs: 0, priority: 1, block: 'chat',
       complete: (req) => kernelModel.completeStrict(req),
-      system: reflexSysFor(false), text: material, maxTokens: 3000,
+      system: reflexSysFor(false), text: material,
+      // 2026-11-26：额度真读参数（以前死键，写死 3000）；默认仍是 3000。
+      maxTokens: (() => { const n = Number(getParam(db, aid, 'affect.v4.judge.maxTokens')); return Number.isFinite(n) && n >= 100 ? Math.floor(n) : 3000 })(),
+      reasoningEffort: judgeEffortOf(db, aid) || undefined,
     }).then((raw) => {
       const j = sanitizeJudge(parseJsonLoose(raw))
       const need = requiredReflex()
@@ -1825,16 +1859,20 @@ export function startReflex(db, { aid = null, text = '', turnId = null, conversa
 
 /** 工具 emotion：把**已经回来**的判断层结果取出来算账（三根、出词、落账）。不等待。
  *  判断层是 0 处代码发出去的，所以结果可能比我还早到——那就存着，等我来取。 */
-export async function fireEmotion(db, aid, { by = null, to = null } = {}) {
+export async function fireEmotion(db, aid, { sid = null, by = null, to = null } = {}) {
   try {
     if (String(getParam(db, aid, 'affect.on') || 'on') === 'off') return { ok: false, reason: 'affect-off' }
-    const ctx = lastTurnCtx.get(String(aid || ''))
+    // 老路（split=off）：preStep 里已经同步算完，这里没有可取的结果——直接放行，别报 not-fired。
+    if (String(getParam(db, aid, 'affect.v4.judge.split') || 'off') !== 'on') return { ok: true, reason: 'old-path' }
+    const ctx = lastTurnCtx.get(lastTurnKey(aid, sid))
     if (!ctx) return { ok: false, reason: 'no-context' }
     const key = jobKey(aid, ctx.turnId)
     if (completedTurns.has(String(ctx.turnId))) return { ok: true, reason: 'already' }
     if (!reflexJobs.has(key)) return { ok: false, reason: 'not-fired' }
     const job = reflexJobs.get(key)
-    if (!job.judgment) return { ok: false, reason: 'not-ready' } // 还没回来：不动，留给 close 等
+    // 2026-11-26 主人定：等数据的只有这里——把 preStep 那个 30 秒搬进 emotion。
+    if (!job.judgment) await waitForJob(job, 30000)
+    if (!job.judgment) return { ok: false, reason: 'not-ready' }
     return settleTurn(db, { aid, turnId: ctx.turnId, by, to, waitMs: 0 })
   } catch (e) { return { ok: false, reason: 'throw:' + String((e && e.message) || '').slice(0, 60) } }
 }
@@ -1900,18 +1938,37 @@ async function waitForJob(job, waitMs) {
 
 // ── ④ 确认：close 只保证「算完了」 ─────────────────────────
 /** 工具 close：确认这一轮算完了。没发就补发；没回来就等它；算完了就直接过。 */
-export async function closeEmotion(db, { aid = null, by = null, to = null } = {}) {
+export async function closeEmotion(db, { aid = null, sid = null, by = null, to = null } = {}) {
   try {
     if (String(getParam(db, aid, 'affect.on') || 'on') === 'off') return { ok: false, reason: 'affect-off' }
-    const ctx = lastTurnCtx.get(String(aid || ''))
+    // 老路（split=off）：preStep 里已经同步算完，close 不用再补发，也别报 fire-failed。
+    if (String(getParam(db, aid, 'affect.v4.judge.split') || 'off') !== 'on') return { ok: true, reason: 'old-path' }
+    const ctx = lastTurnCtx.get(lastTurnKey(aid, sid))
     if (!ctx) return { ok: false, reason: 'no-context' }
     const tid = ctx.turnId
     if (completedTurns.has(String(tid))) return { ok: true, reason: 'already' }
     if (!reflexJobs.has(jobKey(aid, tid))) {
-      const key = startReflex(db, { aid, text: ctx.text, turnId: tid, conversationId: ctx.conversationId })
+      const key = startReflex(db, { aid, sid, text: ctx.text, turnId: tid, conversationId: ctx.conversationId })
       if (!key) return { ok: false, reason: 'fire-failed' }
     }
-    return settleTurn(db, { aid, turnId: tid, by, to })
+    // close 只做确认，不替 emotion 等（2026-11-26 主人定）。没回来就当场记一笔，不拖。
+    return settleTurn(db, { aid, turnId: tid, by, to, waitMs: 0 })
+  } catch (e) { return { ok: false, reason: 'throw:' + String((e && e.message) || '').slice(0, 60) } }
+}
+
+/**
+ * 2026-11-26：preStep 第二步起等反射回来（最多 waitMs）。第一步不等——等会挡在思考前面。
+ * 只等，不算；算账还是 close 或 emotion 去做。
+ */
+export async function waitReflex(db, aid, sid = null, waitMs = 30000) {
+  try {
+    const ctx = lastTurnCtx.get(lastTurnKey(aid, sid))
+    if (!ctx) return { ok: false, reason: 'no-context' }
+    const job = reflexJobs.get(jobKey(aid, ctx.turnId))
+    if (!job) return { ok: false, reason: 'not-fired' }
+    if (job.judgment) return { ok: true, ready: true }
+    await waitForJob(job, waitMs)
+    return job.judgment ? { ok: true, ready: true } : { ok: false, reason: 'timeout', err: job.err || '' }
   } catch (e) { return { ok: false, reason: 'throw:' + String((e && e.message) || '').slice(0, 60) } }
 }
 

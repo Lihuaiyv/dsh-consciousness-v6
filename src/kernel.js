@@ -88,12 +88,11 @@ export const PARAMS = {
   // 2026-11-24：动机与计划（plan）总闸。off（默认）= 完全不动，只建表；
   // on 才做「轮头请交动机+待办 / 落后提醒 / 待办清空后触发收口」。
   'motivation.on': ['C4', 'off'],
-  // 强制单独一口：force=off 时只提醒和记账，不用 tool_choice 拦。
-  'motivation.force': ['C4', 'off'],
+  // 强度：remind=只提示词 / record=只记账 / block=真拒（默认）。
+  // 2026-11-24：替代原来的 motivation.force / motivation.close.gate 两个死开关。
+  'motivation.mode': ['C4', 'block'],
   // 收尾清单：声明收口后按顺序要点名做的工具，JSON 数组。默认只有 emotion 一项。
   'motivation.close.list': ['C4', '["emotion"]'],
-  // 收口闸单独一口：close.gate=off 时不因「待办清空」触发 emotion。
-  'motivation.close.gate': ['C4', 'off'],
   // 2026-11-24 主人：情绪整块总闸。off = preStep 不判、不发反射、不收尾记账（情绪先不管）。
   'affect.on': ['C4', 'on'],
   // v4 影子精修：on = 回复后用本地模型再算一版事帧（异步、不阻塞，source=model）；默认 off 先攒规则数据。
@@ -176,6 +175,8 @@ export const PARAMS = {
   'affect.v4.cross.idleMin': ['C4', 90],
   // 超过这么多小时的旧会话不再补渗余温（防止一次把历史倒进来）。
   'affect.v4.cross.maxAgeH': ['C4', 24],
+  // 余温隔夜再结算时，按这个半衰期折。默认 4，和现在一样。
+  'affect.v4.cross.halfH': ['C4', 4],
   'memory.retrieve.formula': ['C3', 'v2'],
   // 召回增强：off = 纯词法；low = 只在低置信时叫模型（默认）；always = 每轮都叫。
   'memory.retrieve.expand': ['C4', 'low'],
@@ -343,6 +344,38 @@ export const PARAMS = {
   'memory.judge.gate': ['C4', 'shadow'],
   // 夜间批量判定（仍受 enable 总闸控制）。
   'memory.judge.nightly': ['C4', 'on'],
+  // 动机库夜整理（2026-11-25）：沉没 / 孤儿 / 同义候选 / 环体检。只动 status 和记账。
+  // 默认 off——等影子跑过、主人看过数字再开。
+  'intent.nightly': ['C4', 'off'],
+  // 承（carry）：off 走旧行为（当 new）/ shadow 只记 intent.carry.would / on 才真挂旧线。
+  // 设计：docs/功能/7-记忆统一-v2-主线/设计-承-机制-2026-11-26.md
+  'intent.carry': ['C4', 'off'],
+  // 写库（2026-11-27 主人）：write=写版就落；close=只在收口落；off=完全不落（2026-11-29 加）。
+  // 现在默认 close；主人在树关着的时候用 off：只校验、只存草稿，一个节点都不写。
+  'intent.land.mode': ['C4', 'close'],
+  // 2026-11-29：因果促成影子。off=不跑，shadow=只记账，on=断点按层拦（还没接）。
+  'intent.upwalk': ['C4', 'shadow'],
+  // 读口（2026-11-30）：off 不读 / shadow 只记账不进提示词 / on 才把「手头」摆进去。
+  // 能进的句子先被 promptIntentLine 挡住（没核过的上层和终点都不进），所以默认 on。退路写成 off。
+  'intent.inject': ['C4', 'on'],
+  'intent.inject.budget': ['C4', 320],
+  // 往上推（2026-11-29）：off 旧规则 / shadow 照收但记 intent.climb.would / on 才真拦。
+  // on 时两条硬规则：路径至少两层；顶段必须标 root（承认这一层就是终极）。
+  'intent.climb': ['C4', 'shadow'],
+  // 上推判官（2026-11-29）：off 不判 / shadow 只记账 / on 以后才拦。
+  'intent.judge': ['C4', 'shadow'],
+  // 判官的三个旋钮（2026-11-29）：必须登记，getParam 只认登记过的键——
+  // 之前只写进库里没登记，读出来是 undefined，档位一直悄悄用默认 high。
+  'intent.judge.effort': ['C4', 'low'],
+  'intent.judge.maxTokens': ['C4', 12000],
+  'intent.judge.model': ['C4', ''],
+  // 同义合并的三个旋钮（2026-11-29）：一样必须登记，否则 getParam 读不到、只能吃默认。
+  'intent.merge': ['C4', 'off'],
+  'intent.merge.vec': ['C4', 'shadow'],
+  'intent.merge.vecMin': ['C4', 0.72],
+  'intent.merge.vecTop': ['C4', 3],
+  // 2026-11-29 主人：合并判据也用向量——向量到这个分才真合，字面只当兜底。
+  'intent.merge.vecMerge': ['C4', 0.92],
   // 每天最多判多少对（成本闸）。
   'memory.judge.daily_max': ['C4', 40],
   // 写入门控单次超时（毫秒）：判不出来就退回现状，不阻塞写入。
@@ -471,6 +504,17 @@ export const PARAMS = {
   // 这个键必须先在 PARAMS 里声明——getParam 对没声明的键一律返回 undefined（2026-11-14 踩过同一个坑：
   // 库里写了值，代码读出来永远是 undefined，于是开关「看起来关了/开了」其实没动）。
   'affect.v4.judge.split': ['C4', 'off'],
+  // 判断层单独的思考档（2026-11-24）。聊天仍用会话里选的档（现在是 high）。
+  // 不传时宿主会填模型默认档 high，判断层就把额度想光。low 是轻一档，只作用于这一次调用。
+  // 这个键必须在 PARAMS 里：getParam 对没声明的键一律返回 undefined，库里写了也读不到。
+  'affect.v4.judge.effort': ['C4', 'low'],
+  // 判断层额度（2026-11-26 补声明）：以前是死键——库里写了也读不到，代码写死 3000。
+  // 现在真读；默认 3000 不动。压它不会让它少想，只会把额度想光、正文写不出来（11-24 实测 ok=0）。
+  'affect.v4.judge.maxTokens': ['C4', 3000],
+  // 总结那块的思考档（2026-11-25）。总结走 chat（不是 completeStrict），原来根本没传档，
+  // 宿主一律填默认 high——真库 467 次 summarize 平均 5 秒、最长 24.8 秒。low 先试，
+  // 回归方式：写回 'high' 或写空串（空串 = 不传档 = 宿主默认）。
+  'affect.v4.summary.effort': ['C4', 'low'],
   // 说话那一刻的感觉（feel 工具）：注入开关 / 两条闸。
   // inject=off 就逐字回到没有这条通路的时候；min.gap 是两次记录之间最少隔几秒（防流水账）。
   'affect.feel.inject': ['C4', 'on'],

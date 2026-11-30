@@ -18,6 +18,16 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+/** QQ 桥运行目录。测试可传入 dir，生产用家目录下的 qq-bridge。 */
+export function qqBridgeDir(dir) {
+  return dir ? String(dir) : path.join(dshHome(), 'qq-bridge')
+}
+
+/** 读一个 JSON 文件。读不到或不是 JSON 就返回 null，不抛。 */
+export function readJsonFile(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null }
+}
+
 /** 读点清单。加新读点只往这里加，别处不许再直接 readFile DSH 家目录。 */
 export const FILE_POINTS = Object.freeze(['workspace', 'session.title', 'qq.sessions'])
 

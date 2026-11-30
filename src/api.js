@@ -1,7 +1,7 @@
 import { dataDir } from './paths.js'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
-import path from 'node:path'
+import { join as joinPath } from 'node:path'
 import * as c from './core.js'
 import * as f from './features.js'
 import * as fl from './modules/feel.js'
@@ -124,7 +124,7 @@ const TITLE_TTL_MS = 20 * 1000
  * 会话标题：用 DSH 侧边栏显示的那一个（projcache 的 rows.title），
  * 拿不到就退回空串，让调用方用第一句原文兜底。
  */
-function sidebarTitle(sid) {
+export function sidebarTitle(sid) {
   const id = String(sid || '')
   if (!id) return ''
   const t = Date.now()
@@ -1418,8 +1418,10 @@ async function routes(db, method, path, body, role, bound) {
   }
   // 没匹配上：把路径记到文件里，下次「接口不存在」不用猜是谁在调
   try {
+    const log = joinPath(dataDir(), 'api-404.log')
     const line = new Date().toISOString() + '\t' + method + '\t' + path + '\n'
-    fs.appendFileSync(path.join(dataDir(), 'api-404.log'), line)
+    try { if (fs.statSync(log).size > 1024 * 1024) fs.renameSync(log, log + '.1') } catch { /* 还没有这份日志 */ }
+    fs.appendFileSync(log, line)
   } catch { /* 记日志失败不影响报错 */ }
   err(404, 'NOT_FOUND', '接口不存在：' + method + ' ' + path.split('?')[0])
 }

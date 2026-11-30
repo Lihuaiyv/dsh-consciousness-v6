@@ -12,13 +12,7 @@
  *
  * 只给事实，不给指令：输出里绝不出现「请接上」这类话。
  */
-import fs from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-
-const HERE = path.dirname(fileURLToPath(import.meta.url))
-const ROOT = path.resolve(HERE, '..', '..')
-const FRAMES = path.join(ROOT, 'scratch', 'proto', 'frames_v2.jsonl')
+import { loadedFrames } from './frame_store.js'
 
 /** 去掉 markdown 痕迹，别把 ** 、` 、> 切一半露在提示词里。 */
 function plain(s) {
@@ -93,16 +87,7 @@ export function pickHead(rows, { conv = null, agent = null } = {}) {
 /** 上一帧那一段；没有帧、或不是同一个 agent 的帧 → 返回 ''。 */
 export function lastFrameLine({ max = 60, conv = null, agent = null, pull = 'normal', bias = 'on' } = {}) {
   try {
-    if (!fs.existsSync(FRAMES)) return ''
-    const rows = []
-    for (const line of fs.readFileSync(FRAMES, 'utf8').split('\n')) {
-      if (!line.trim()) continue
-      let o
-      try { o = JSON.parse(line) } catch { continue }
-      if (typeof o === 'string') { try { o = JSON.parse(o) } catch { continue } }
-      rows.push(o)
-    }
-    const fr = pickHead(rows, { conv, agent })
+    const fr = pickHead(loadedFrames(), { conv, agent })
     if (!fr) return ''
     return formatFrame(fr, max, { pull, bias })
   } catch {

@@ -1,4 +1,5 @@
 import { dataDir } from './paths.js'
+import { hostChat, llmAvailable, hostTalkModelId } from './host/llm.js'
 import { isLocalOllamaUrl, gatewayEmbedAdapter, gatewayExperiment } from './modules/local_gateway.js'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -507,13 +508,13 @@ export class ModelPort {
    * 通用对话：研究工具要按消息数组问模型（规划 / 抽取 / 写报告），
    * 比 complete(system,text) 更直接。失败同样计入熔断。
    */
-  async chat(messages, maxTokens, json, temperature) {
+  async chat(messages, maxTokens, json, temperature, extra) {
     const now = Date.now()
     const avail = !!this.primary?.available() && typeof this.primary.chat === 'function'
     let skip = avail ? (now > this.openUntil ? 'circuit-open' : null) : 'primary-unavailable'
     if (avail && now > this.openUntil) {
       try {
-        const out = await this.primary.chat(messages, maxTokens, json, temperature)
+        const out = await this.primary.chat(messages, maxTokens, json, temperature, extra)
         this.failures = 0
         this.servedBy = 'primary'
         this.fallbackWhy = null
@@ -528,7 +529,7 @@ export class ModelPort {
     }
     this.servedBy = 'fallback'
     this.fallbackWhy = skip || 'unknown'
-    if (typeof this.fallback?.chat === 'function') return this.fallback.chat(messages, maxTokens, json, temperature)
+    if (typeof this.fallback?.chat === 'function') return this.fallback.chat(messages, maxTokens, json, temperature, extra)
     throw new Error('模型 chat 不可用')
   }
   /**
@@ -567,6 +568,7 @@ export class ModelPort {
 
 
 // ---------------- 复用 DSH 自己的模型（llm 服务） ----------------
+// 流式协议在 src/host/llm.js。这里只留「怎么取 ctx」和业务提示词。
 let hostLlmGetter = null
 export function attachHostLlm(getter) { hostLlmGetter = getter }
 
@@ -735,11 +737,7 @@ class HostLlmAdapter {
     this.fixed = fixed || null
   }
   _ctx() { try { return hostLlmGetter ? hostLlmGetter() : null } catch { return null } }
-  available() {
-    const ctx = this._ctx()
-    if (!ctx) return false
-    try { return typeof ctx.get('llm')?.stream === 'function' } catch { return false }
-  }
+  available() { return llmAvailable(this._ctx()) }
   async complete(req) {
     const { system, text, maxTokens, reasoningEffort = '', stats = null } = req || {}
     const mt = Number(maxTokens)
@@ -755,150 +753,29 @@ class HostLlmAdapter {
     const creative = /日记/.test(sys)
     return this._chat(sys, body.slice(0, 8000), creative ? 900 : 600, creative ? 0.8 : 0.2)
   }
-  /** 通用消息数组；研究工具的规划 / 抽取 / 写报告都走这里。 */
-  async chat(messages, maxTokens = 600, json = false, temperature = 0.2) {
+  /** 通用消息数组；研究工具的规划 / 抽取 / 写报告都走这里。
+   *  extra（2026-11-25 加）：只认 reasoningEffort / stats，跟 complete 同一套。
+   *  传了才生效，不传就是老行为（宿主默认档）。 */
+  async chat(messages, maxTokens = 600, json = false, temperature = 0.2, extra = null) {
     const textOf = (c) => (typeof c === 'string' ? c
       : Array.isArray(c) ? c.map((b) => (b && b.type === 'text' ? b.text : '')).join('\n') : '')
     const list = Array.isArray(messages) ? messages : []
     // 兼容两种写法：标准 {role,content} 与老代码的 {role,text}
     const sys = list.filter((m) => m.role === 'system').map((m) => textOf(m.content ?? m.text)).join('\n\n')
     const body = list.filter((m) => m.role !== 'system').map((m) => textOf(m.content ?? m.text)).join('\n\n')
-    return this._chat(sys, body, maxTokens, temperature)
-  }
-  async route() {
-    let sel = null
-    const ctx = this._ctx()
-    const llm = ctx.get('llm')
-    let provider = ''
-    let model = ''
-    try {
-      sel = ctx.get('agentDefaultModel')?.currentSelection?.()
-      provider = sel?.provider || sel?.route?.provider || ''
-      model = sel?.model || sel?.modelId || ''
-    } catch { /* ignore */ }
-    // 指定了就用指定的：评委要跟回话那个分开，才不是自己给自己判卷。
-    if (this.fixed && this.fixed.provider) provider = this.fixed.provider
-    if (this.fixed && this.fixed.model) model = this.fixed.model
-    if (!provider) {
-      const ps = llm.listProviders?.() || []
-      provider = ps[0]?.id || ''
-    }
-    if (provider && !model) {
-      try { const ms = await llm.listModels(provider); model = ms[0]?.id || '' } catch { /* ignore */ }
-    }
-    if (!provider || !model) throw new Error('llm route: provider=' + provider + ' model=' + model + ' sel=' + JSON.stringify(sel || null))
-    return { llm, provider, model }
+    return this._chat(sys, body, maxTokens, temperature, null, extra)
   }
   /**
-   * 真正打宿主流。
-   *
-   * extra（2026-11-24 加，只认两个键）：
-   * - reasoningEffort：想要的思考档（'low' / 'medium' …）。**只从模型自己声明的档里挑**，
-   *   没声明就不传——`resolveCallConfig` 对不支持的档是直接拒，不是夹到最近的档。
-   * - stats：一个对象，调用完往里填这一次的量（思考字数 / token 用量 / 收到哪些块）。
-   *   为什么要有它：判断层判决只有 157 字节却要 5~29 秒，怀疑时间全在思考上，
-   *   可我们以前只数 text-delta，思考那块一个字都没记——「思考爆表」是推的，不是量的。
+   * 真正打宿主流。协议在 src/host/llm.js。
+   * extra 只认 reasoningEffort（思考档）和 stats（把这一次的思考字数 / token 填回去）。
    */
   async _chat(system, text, maxTokens = 400, temperature = 0.2, history = null, extra = null) {
-    const { llm, provider, model } = await this.route()
-    // 多轮上下文：把同一段会话的前几轮也带进去（宿主模型按 messages 吃）
-    const messages = []
-    for (const m of Array.isArray(history) ? history : []) {
-      if (!m || !m.text) continue
-      messages.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: [{ type: 'text', text: String(m.text).slice(0, 300) }] })
-    }
-    messages.push({ role: 'user', content: [{ type: 'text', text: String(text) }] })
-    const opts = { provider, model, system, messages, maxTokens, temperature }
     const wantEffort = String((extra && extra.reasoningEffort) || '').trim()
     const stats = extra && extra.stats && typeof extra.stats === 'object' ? extra.stats : null
-    let out = ''
-    let sawDelta = false
-    let finishKind = ''
-    let reasoningChars = 0
-    let usage = null
-    let effortUsed = ''
-    const blocks = []
-    const fill = () => {
-      if (!stats) return
-      stats.reasoningChars = reasoningChars
-      stats.outputChars = out.length
-      stats.finish = finishKind || ''
-      stats.effort = effortUsed
-      stats.blocks = blocks.slice()
-      if (usage) stats.usage = usage
-      if (!stats.ms) stats.ms = Date.now() - t0
-    }
-    const t0 = Date.now()
-    if (typeof llm.prepareCall === 'function') {
-      const cfg = { provider, model, temperature, maxTokens }
-      // 档位只经 configure 选：它能拿到模型声明的 efforts，而且是「纯选择」，
-      // 不会替我们猜；模型没声明就原样返回 controls，等于不传档。
-      const pickEffort = (controls, info) => {
-        if (!wantEffort) return controls
-        const list = info && info.reasoning && Array.isArray(info.reasoning.efforts) ? info.reasoning.efforts : []
-        const ids = list.map((e) => String((e && e.id) || '')).filter(Boolean)
-        const hit = ids.find((id) => id === wantEffort)
-          || ids.find((id) => id.toLowerCase() === wantEffort.toLowerCase())
-        return hit ? { ...controls, reasoningEffort: hit } : controls
-      }
-      const call = await llm.prepareCall(cfg, undefined, pickEffort)
-      effortUsed = String((call.config && call.config.reasoningEffort) || '')
-      // 用 prepareCall 返回的 config 原样回传，避免校验不一致
-      const streamOpts = { ...call.config, system, messages: opts.messages }
-      for await (const ch of call.stream(streamOpts)) {
-        if (ch.type === 'text-delta') { out += ch.text; sawDelta = true }
-        else if (ch.type === 'reasoning-delta') { reasoningChars += String(ch.text || '').length }
-        else if (ch.type === 'block-start') { if (ch.blockType) blocks.push(String(ch.blockType)) }
-        else if (ch.type === 'usage') { usage = ch.usage || usage }
-        else if (ch.type === 'block-end') {
-          if (ch.block?.type === 'text' && !sawDelta) out += ch.block.text || ''
-          else if (ch.block?.type === 'reasoning') {
-            // 有的适配器只给整块，不给逐字 delta：两种都要数得到。
-            reasoningChars = Math.max(reasoningChars, String(ch.block.text || '').length)
-          }
-        } else if (ch.type === 'finish') {
-          finishKind = String(ch.reason?.kind || '')
-          if (ch.reason?.kind === 'error') {
-            // 把原因带出来：上层只会记一句 lastError，看不见细节的话没法修
-            fill()
-            throw new Error('llm finish error: ' + JSON.stringify(ch.reason).slice(0, 280))
-          }
-        }
-      }
-    } else {
-      for await (const ch of llm.stream(opts)) {
-        if (ch.type === 'text-delta') out += ch.text
-        else if (ch.type === 'reasoning-delta') reasoningChars += String(ch.text || '').length
-        else if (ch.type === 'usage') usage = ch.usage || usage
-      }
-    }
-    fill()
-    // 一句话说清「这次到底想了多少」：报错里带上，修的时候不用再猜。
-    const thinkNote = '（思考 ' + reasoningChars + ' 字'
-      + (usage ? '，出 ' + (usage.outputTokens ?? '?') + ' token'
-        + (usage.reasoningTokens != null ? '（其中思考 ' + usage.reasoningTokens + '）' : '') : '')
-      + (effortUsed ? '，档 ' + effortUsed : '') + '）'
-    // 2026-11-22：额度用光（length）又没吐字，不能再当成「成功但空」。
-    // 以前它返回空串，上层以为是「宿主回了空」去重试一次，白等 8 秒。
-    // 2026-11-23：有的通道把「额度用光」叫 `max-tokens` 而不是 `length`——今天真库抓到的就是它
-    // （`finish=max-tokens sawDelta=no maxTokens=2000`）。只认 length 会漏，所以两个名字都算。
-    if (!out.trim() && (finishKind === 'length' || finishKind === 'max-tokens')) {
-      const err = new Error('llm truncated: maxTokens=' + maxTokens + ' 用光，正文为空（finish=' + finishKind + '）' + thinkNote)
-      err.truncated = true
-      err.finishKind = finishKind
-      throw err
-    }
-    // 2026-11-23：空返回不能静默。以前这里直接 return ''，上层只能记「unparsed、raw 空」，
-    // 分不清是流被掐断、模型真空回、还是别的原因——今天查了一下午才到这一步。
-    // 现在带结束原因一起抛，诊断里能看出是哪种；也不再把「没算成」伪装成「算成了空」。
-    if (!out.trim()) {
-      const err = new Error('llm empty: finish=' + (finishKind || '(没收到)')
-        + ' sawDelta=' + (sawDelta ? 'yes' : 'no') + ' maxTokens=' + maxTokens + thinkNote)
-      err.empty = true
-      err.finishKind = finishKind || ''
-      throw err
-    }
-    return out
+    return hostChat(this._ctx(), {
+      fixed: this.fixed, system, text, maxTokens, temperature, history,
+      reasoningEffort: wantEffort, stats,
+    })
   }
 
   async appraise(text, formula = 'v1', context = '') {
@@ -963,10 +840,10 @@ class ChainAdapter {
   reply(c) { return this._run('reply', c) }
   complete(a) { return this._run('complete', a) }
   embed(t) { return this._run('embed', t) }
-  chat(messages, maxTokens, json, temperature) {
+  chat(messages, maxTokens, json, temperature, extra) {
     const a = this._pick('chat')
     if (!a) throw new Error('chain: no adapter for chat')
-    return a.chat(messages, maxTokens, json, temperature)
+    return a.chat(messages, maxTokens, json, temperature, extra)
   }
 }
 
@@ -1062,11 +939,7 @@ export function createJudgeModel() {
  */
 export function hostTalkModel() {
   const ctx = (() => { try { return hostLlmGetter ? hostLlmGetter() : null } catch { return null } })()
-  if (!ctx) return ''
-  try {
-    const sel = ctx.get('agentDefaultModel')?.currentSelection?.()
-    return String(sel?.model || sel?.modelId || '')
-  } catch { return '' }
+  return hostTalkModelId(ctx)
 }
 
 /**

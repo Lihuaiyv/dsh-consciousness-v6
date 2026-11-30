@@ -16,10 +16,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { openDb, recover, now } from './src/db.js'
-import { handle } from './src/api.js'
+import { openDb, openReadOnly, recover, now } from './src/db.js'
+import { handle, sidebarTitle } from './src/api.js'
 import { attachHostLlm } from './src/model.js'
-import { eventsSince, getFlag, ingest, applyActiveRules, backupDrill, learnFromTurn, settleProactiveAnswered, clampInjection, appraiseWithEdges, tickOneShadow, applyDriverToDrive, getProactivePrefs, attachContextBlock, closingIntentOf, webSelfRecallLine } from './src/features.js'
+import { eventsSince, getFlag, setFlag, ingest, applyActiveRules, backupDrill, learnFromTurn, settleProactiveAnswered, clampInjection, appraiseWithEdges, tickOneShadow, applyDriverToDrive, getProactivePrefs, attachContextBlock, closingIntentOf, webSelfRecallLine } from './src/features.js'
 // 主动开口零件入口：心跳只认这一个口，不直接碰零件内部
 import { runSpeakTick } from './src/parts/speak/index.js'
 // event 是记账口（kernel.event）：event.inject / qq.bridge.* 这些「到底进没进提示词」的记录全靠它。
@@ -34,7 +34,6 @@ import { markSurfaced, markMentioned, tickWant, randomDrift, archiveSunk } from 
 import { writeChatTurns, writeChatTurnRow } from './src/modules/turn_write.js'
 import { unifiedReadOn, pickReadLine } from './src/modules/read_port.js'
 import { seedRuleBindings } from './src/modules/artifacts.js'
-import {  } from './src/modules/values.js'
 import { axisWords, mbtiPrompt } from './src/modules/traits.js'
 import { pulseDriveFromSignals } from './src/modules/drive.js'
 import { pushProactiveLine } from './src/push.js'
@@ -65,28 +64,47 @@ import { processSnapshot } from './src/modules/proc_watch.js'
 import { start as startLoopWatch, mark as markLoop } from './src/modules/loop_watch.js'
 import { startBreathWatch } from './src/modules/breath_watch.js'
 import { hostQueueInfo, setHostProbe, onHostChange, setHostRecent, setHostDb } from './src/modules/host_llm.js'
-import { renderPlanPage, planData, rememberMotivationTurn, motivationTick } from './src/modules/motivation.js'
+import { renderPlanPage, planData, rememberMotivationTurn, motivationTick, logCheck, logTurnEnd, pendingChecklist, planStage, workedSincePlan, openItemsNudge, planNeedsMotive, motivationGuard, steerPlanAtTurnEnd, autoCloseAtTurnEnd, prevOpenItems, prevOpenLine } from './src/modules/motivation.js'
 import { latestPlan, currentMotivationTurn } from './src/modules/motivation.js'
+import { renderIntentPage, intentData, promptIntentLine, noteIntentInjectShadow } from './src/modules/intent.js'
+
+// 2026-11-25：steer 塞进来的「轮尾提醒」不是主人新说的话。它不能开新轮号（否则一轮裂成几张卡），
+// 也不能当用户原话写进聊天记录。认三种：带前缀的新版、命令式的短版、旧版「先调 plan_note：…」。
+const isSteerLine = (t) => {
+  const s = String(t || '').trim()
+  return /^（轮尾提醒，不是主人说的）/.test(s) || /^先调 plan_note[：:]/.test(s) || /^只调 plan_note/.test(s.slice(0, 12))
+}
+
+// 2026-11-25 根因：轮号不再用内存自造的 makeTurnId，改用宿主给的轮号（preStep 的 payload.turn）。
+// 自己造号时，重载/多步/steer 都会另开一个号，同一条消息就被挂到好几张卡上；宿主号一轮只有一个。
+// 会话段取 sid 去掉 session- 前缀后的前 8 位——直接取前 6 位会全是 "sessio"，不同会话撞号。
+const turnIdFor = (sid, hostTurn) => 'turn_h' + String(hostTurn == null ? 'x' : hostTurn) + '_' + String(sid || '').replace(/^session-/, '').slice(0, 8)
 
 // 轮头提醒：这一轮还没交计划时，在提示词末尾补一句「先交再干活」；交了就没有这句。
-function withMotivationNudge(d, text) {
+function withMotivationNudge(d, text, sessionId = '') {
   // 提示词里只放一句「此刻最相关」的提醒，三选一，绝不叠加。状态在库里算，不在文案里猜。
   try {
     const aid = activeAgentId(d) || ''
-    const ctx = currentMotivationTurn(aid)
+    const ctx = currentMotivationTurn(aid, sessionId)
     if (!ctx) return text
     const row = latestPlan(d, aid, ctx.turnId)
-    let items = []
-    if (row) { try { items = JSON.parse(row.items_json || '[]') } catch { items = [] } }
-    const allDone = row ? (items.length === 0 || items.every((it) => it.done)) : false
-    // 三种时候出声：没交、已声明收口但清单还差一项、台上清空还没声明。其余一律不出声。
+    const stage = planStage(row)
+    // 一次只出一句：没交 / 收口清单 / 该交最后一版 / 动过手还没勾。
+    // 2026-11-25 主人：没有「空台」——说话也算一步，台上至少一条。
     let line = ''
-    if (!row) line = '\n\n## 本轮还没交动机\n这一轮你还没交 plan_note：第一次思考结束时，先调它写一句动机（为什么值得做、挂在哪）和台上几条待办，再往下干活。'
-    else if (Number(row.closed) === 1) {
+    if (stage === 'missing') line = '\n\n## 本轮还没交动机\n只调 plan_note：一句动机，台上三条左右——说话、看、写都算一条。待补不算交。'
+    else if (stage === 'closed') {
       const pending = pendingChecklist(d, aid, ctx.turnId)
       if (pending) line = '\n\n## 收口清单还差一项\n已声明收口，清单上还没做的是「' + pending + '」：先去做它，再开口。'
-    } else if (allDone) line = '\n\n## 台上清空了\n台上已经没有待办：可以声明收口（plan_note 带 close:true），然后按清单做第一项。'
-    return text + line
+    } else if (stage === 'settle') line = '\n\n## 交最后一版\n台上已经勾完或延后：plan_note 带 close true，动机写同前或一句新的。'
+    else if (stage === 'open' && workedSincePlan(d, aid, row)) line = openItemsNudge(row)
+    // 2026-11-25 主人：上一轮还有没做完的，标出来（不替我搬、不替我丢）；去留我自己定。
+    let prevBlock = ''
+    try {
+      const conv = webConversationId(sessionId)
+      prevBlock = prevOpenLine(prevOpenItems(d, aid, conv, ctx.turnId))
+    } catch { prevBlock = '' }
+    return text + line + prevBlock
   } catch { return text }
 }
 import { appraiseTurnNow, summarizeAffairs, rememberTurnContext, startReflex, noteSettleMiss, isTurnSettled } from './src/modules/affect_v4_shadow.js'
@@ -98,6 +116,7 @@ import { web as hostWeb, speech as hostSpeech, tokenMeter as hostTokenMeter, sub
 import { preStepView, contextWindowOf, measureTokens, snapshotEvents, assistantUsage, isTurnEnd, subagentRoot } from './src/host/read.js'
 // DSH 私有文件的唯一读口（workspace / projcache / qq-sessions）；断链会在这里留账。
 import { defaultFileSeam, breakLineOf } from './src/host/fs.js'
+import { noteHostWatch, takeHostWatch, watchLineOf, hostWatchStatus, HOST_WATCH_FLAG } from './src/host/watch.js'
 import { appendTurn, recentDiaryLines, migrateArchive, backfillFactArchive, sessionBridge } from './src/modules/archive.js'
 import { pushTurn, hydrateFromRaw } from './src/modules/buffer.js'
 import { retrieve, contextualQuery, deepRecall, wantsDeep } from './src/modules/retrieve.js'
@@ -122,7 +141,6 @@ import { enqueueExtraction, makeTurnId } from './src/modules/extract_queue.js'
 import { isWorkMode } from './src/modules/work_mode.js'
 import { tickEscalation } from './src/modules/conflict.js'
 import { readViews } from './src/modules/sangguan/bridge.js'
-import {  } from './src/modules/sangguan/speak.js'
 import { afterTurn as sangguanAfterTurn } from './src/modules/sangguan/fast.js'
 import { promptHook as sangguanPrompt } from './src/modules/sangguan/inject.js'
 import { ensureHeatBootstrapped, touch } from './src/modules/tiers.js'
@@ -721,6 +739,9 @@ const lastUserAt = new Map()
 // 记忆靠它回到原话。以前从来不生成，所以 fragments.turn_id 全空，
 // memory_items.source_turn_id 一条都 join 不上——「你还记得我当时说的」就只剩正文，没有出处。
 const lastTurnId = new Map()
+// 2026-11-25：这句用户话被记下时的那一轮号。commitTurn 是回话后 1.2 秒才跑，
+// 期间 lastTurnId 可能已经换成下一句的号——聊天记录就记岔轮。这里按句存一份，提交时优先用它。
+const userTurnId = new Map()
 /** 这一轮号还没收尾（preStep 或用户事件开的）。同一句用户话的所有工具步共用它，收尾后清掉。 */
 const openTurn = new Set()
 /* 2026-11-22：preStep 的 payload.messages 是空列表（诊断打出来 n=0），拿不到「用户这句话」，
@@ -1436,6 +1457,21 @@ let styleLines = []
   // 那件事后来再看：只取变淡的那条，一周内最多一行
   let reapText = ''
   try { reapText = reappraiseLine(db, aid) } catch { reapText = '' }
+  // 动机读口（2026-11-30）：只摆这条对话的「手头」。没核过的上层和终点不进。
+  // off 不读 / shadow 内容变了才记账、不进提示词 / on 才进。空字符串不占一行。
+  let intentLine = ''
+  try {
+    const injMode = String(getParam(db, aid, 'intent.inject') || 'off')
+    if (injMode !== 'off' && !stranger && conversationId) {
+      const budget = Number(getParam(db, aid, 'intent.inject.budget'))
+      const r = promptIntentLine(db, aid, {
+        conversationId,
+        budget: Number.isFinite(budget) && budget >= 40 ? budget : 320,
+      })
+      if (injMode === 'shadow') noteIntentInjectShadow(db, aid, conversationId, r)
+      else if (injMode === 'on') intentLine = r.text || ''
+    }
+  } catch { intentLine = '' }
   // 夜里写下的「今天的她」：读一份收拾好的，不在这一轮现拼。按天存，最多读三条
   let selfNoteLines = []
   try { selfNoteLines = stranger ? [] : notesForPrompt(db, aid) } catch { selfNoteLines = [] }
@@ -1505,6 +1541,7 @@ let styleLines = []
     echoFeel ? { text: echoFeelLineOf(echoFeel), key: 'echofeel' } : '',
     // 「现在什么情况」是材料：几点、我上一句说了什么。命令她按什么分寸说，她就照着演
     nowText || '',
+    intentLine || '',
     lifeText || '',
     reapText || '',
     ...selfNoteLines,
@@ -1736,7 +1773,8 @@ function commitTurn(db, aid, sid, forcedTid = null) {
   // 2026-11-22 审查确认：这里原来直接读 lastTurnId。但 commitTurn 是回话后 1.2 秒才跑，
   // 如果这 1.2 秒里用户又说了下一句，preStep 已经把 lastTurnId 换成新号——上一轮就被记成新号，
   // 两轮同号，后一轮的摘要被判「这轮做过了」跳过。改成由设置定时器那刻把号快照下来传进来。
-  const tid = forcedTid || lastTurnId.get(sid) || null
+  // 2026-11-25：优先用「这句用户话自己记下的号」，其次 forcedTid，最后才回退 lastTurnId。
+  const tid = userTurnId.get(sid) || forcedTid || lastTurnId.get(sid) || null
   const exprForResidue = pendingExpr.get(sid) || null
   pendingReply.delete(sid)
   pendingExpr.delete(sid)
@@ -1744,6 +1782,7 @@ function commitTurn(db, aid, sid, forcedTid = null) {
   if (timer) { clearTimeout(timer); commitTimers.delete(sid) }
   if (!u || !aText) return
   lastUser.delete(sid)
+  userTurnId.delete(sid)
   // 2026-11-22 主人：这里原来把 turnId 也删了。一删，工具调用中间我每说完一段话，
   // 系统就当成新的一轮、开新号、再排一次轮次总结——这一轮十几个工具步，就排了十几次。
   // 现在编号留着：同一句用户话的整轮共用一号，只有用户真的说下一句才换（见 captureTurn 的 user 分支）。
@@ -1983,6 +2022,7 @@ const turn = readEvent(event)
   const stranger = !!(qc && !qc.isOwner && !qc.ownerUnset)
   if (turn.kind === 'user') {
     const t = cleanUserText(turn.text)
+    if (t && isSteerLine(t)) return
     if (t) {
       lastUser.set(sid, t)
       if (!turnStartAt.get(sid)) turnStartAt.set(sid, Date.now())
@@ -1994,8 +2034,10 @@ const turn = readEvent(event)
       // preStep 可能已经先生成过这一轮号：有就复用，没有才新生成，保证原话和事帧同一个号。
       // 2026-11-22 主人：只有「用户真的说了新的一句」才换号。判据是 openTurn——
       // 这一轮还没收尾（preStep 开的号、或者同一句被重复触发）就沿用；收尾了才新开。
-      const tid = openTurn.has(sid) ? (lastTurnId.get(sid) || makeTurnId()) : makeTurnId()
+      // 2026-11-25 根因：轮号取 preStep 落下的宿主号；拿不到才自己造（极少，宁可一个临时号也别重复开）。
+      const tid = lastTurnId.get(sid) || makeTurnId()
       lastTurnId.set(sid, tid)
+      try { userTurnId.set(sid, tid) } catch { /* ignore */ }
       // 2026-11-22：这一轮号确认给用户这句话之后就把记号关掉。
       // 留着不关，后面每句都会被当成同一轮，摘要一看「这轮做过了」就跳过——好几轮都不再跑。
       // 工具步不靠这个记号，它们复用 lastTurnId；收尾时 lastTurnId 也不删。
@@ -2050,7 +2092,7 @@ pushTurn(aid, { role: 'user', text: t, at: now(), sessionId: sid })
           // 2026-11-22 审查确认：这里原来是「没号才补」，但号已经改成不删，这句几乎永远不成立——
           // assistant 事件来了就复用上一轮已经总结过的旧号，摘要被判「这轮做过了」直接跳过。
           // 改成「这一轮没开过号（preStep 没跑到）就新开一个」。
-          if (t) { lastUser.set(sid, t); if (!turnStartAt.get(sid)) turnStartAt.set(sid, Date.now()); if (!openTurn.has(sid)) lastTurnId.set(sid, makeTurnId()); break }
+          if (t) { lastUser.set(sid, t); if (!turnStartAt.get(sid)) turnStartAt.set(sid, Date.now()); if (!lastTurnId.get(sid)) lastTurnId.set(sid, makeTurnId()); break }
         }
       }
     } catch { /* 日志读不到 */ }
@@ -2253,6 +2295,220 @@ function backToSceneLine(d, sid) {
   return e.line
 }
 
+// 轮尾补一步（2026-11-25）：工具闸只在伸手时硬，聊天轮不伸手；这一轮要结束、模型不再欠回应时
+// （agent/turn-stopping），如果没交计划、或台上都了断了还没 close，就 steer 一句让它再走一步。
+// 同一会话、同一宿主轮号只补一次；补完还不调 plan_note 就让它结束（turn/end 照旧记 turn-end-no-plan）。
+const steeredTurn = new Map() // sessionId -> 最后一次补过的宿主轮号
+// 2026-11-26（被拦出声）：这一轮哪些 turnId 被扣过正文、扣了多少块。
+// 为什么记：扣的时候模型不知道，会以为自己说过了——「不说话也不交任务」就是这么变成稳定行为的。
+// 轮尾（turn-stopping）拿它给下一步递一句提示，然后把这条销掉。
+const droppedTurns = new Map()
+
+function turnStoppingHandler({ agent, turn } = {}) {
+  try {
+    const sid = agent && agent.id ? String(agent.id) : ''
+    if (!sid || !agent || typeof agent.steer !== 'function') return
+    const d = ensureDb()
+    // 子代理不补：判据和工具闸同一份（宿主 subagents 判 rootOf，判不出才退回 uuid 格式）。
+    if (sessionKindJudge(d, sid, agent) === 'sub') return
+    const aid = agentOfSession(d, sid) || initiatorAgentId() || ''
+    if (!aid) return
+    // 2026-11-25 主人：轮尾这一整套（自动收口 + 催一句）可以整段关。
+    // 关掉之后轮尾不自动收、不催；收口全靠我自己。
+    if (String(getParam(d, aid, 'motivation.turnEnd') || 'on') !== 'on') return
+    // 2026-11-26（被拦出声）：这一轮有正文被扣过，先补一句「你刚被拦了」再谈催计划。
+    // 为什么排前面：不说这句，模型会以为自己已经把话说完了；催计划对它毫无意义。
+    try {
+      const curD = currentMotivationTurn(aid, sid)
+      const tidD = curD && curD.turnId ? String(curD.turnId) : ''
+      const hit = tidD ? droppedTurns.get(tidD) : null
+      if (hit && hit.blocks > 0) {
+        droppedTurns.delete(tidD)
+        const text = '（轮尾提醒，不是主人说的）你刚才那段话被拦下了（' + hit.blocks + ' 块），主人那边收到的是空的。'
+          + '要出来只有一条路，照做：1）plan_note 把台上「你要说的那条」标 talk: true；2）同一版把它勾成 done: true；'
+          + '3）同一版带 close: true 交上去（动机写「同前」就行）。收口落库之后，再开口说话。'
+          + '别换个说法再说一遍——没标 talk 又没收口，说几遍都会被拦，只会白绕。'
+        const message = {
+          id: nid('msg_'),
+          role: 'user',
+          content: [{ type: 'text', text }],
+          source: { kind: 'motivation-steer' },
+        }
+        agent.steer(message)
+        try { logCheck(d, aid, { turnId: tidD, step: -2, stale: true, reason: 'steer:dropped:' + hit.blocks }) } catch { /* ignore */ }
+        return
+      }
+    } catch { /* 提示失败不影响轮尾其它事 */ }
+    // 补出来的那一步不走 preStep：先把这一轮的号落到库兜底，让它交得上 plan_note。
+    try {
+      const cur = currentMotivationTurn(aid, sid)
+      const tidS = cur && cur.turnId ? cur.turnId : 'steer_' + String(turn || Date.now())
+      if (!cur || !cur.turnId) rememberMotivationTurn(aid, { sessionId: sid, turnId: tidS, step: 0 })
+      setFlag(d, 'mot.lastTurn', JSON.stringify({ aid, sid, turnId: tidS, at: Date.now() }))
+    } catch { /* ignore */ }
+    // 现场（2026-11-25）：steer 到底有没有把「下一步」留在本轮里——记 phase 与收件箱前后长度。
+    let diag = ''
+    try {
+      const ph = agent.phase && agent.phase.kind ? String(agent.phase.kind) : '?'
+      const ns = agent.inbox && agent.inbox.nextStep ? agent.inbox.nextStep.length : '?'
+      diag = 'phase=' + ph + ',next=' + ns
+    } catch { diag = 'diag=?' }
+    // 2026-11-25 主人：轮尾自动收口——台上都勾完、只差最后一版时，系统替交这一版，别让卡永远进行中。
+    let autoClosed = false
+    try {
+      const ac = autoCloseAtTurnEnd(d, aid, sid)
+      if (ac && ac.ok) {
+        autoClosed = true
+        try { logCheck(d, aid, { turnId: (currentMotivationTurn(aid, sid) || {}).turnId || null, step: -3, stale: true, reason: 'auto-close' }) } catch { /* ignore */ }
+      }
+    } catch { /* ignore */ }
+    if (autoClosed) return
+    const got = steerPlanAtTurnEnd(d, aid, sid, { turn, agent, steeredTurn })
+    if (!got) return
+    let after = ''
+    try { after = ',after=' + (agent.inbox && agent.inbox.nextStep ? agent.inbox.nextStep.length : '?') } catch { after = ',after=?' }
+    try {
+      const ctx = currentMotivationTurn(aid, sid)
+      logCheck(d, aid, {
+        turnId: ctx ? ctx.turnId : null, step: -1, stale: true,
+        reason: 'steer:' + got.stage + ':' + diag + after,
+      })
+    } catch { /* 记账失败不影响补步 */ }
+  } catch { /* 轮尾补步失败不能让整轮挂 */ }
+}
+
+// llm/stream（2026-11-25）：主人指出「字还没落账」的那条管子就在这儿。
+// 判据（2026-11-25 晚认死）：**有 sessionId 才是循环发起的聊天轮**——判定/摘要/切事这些
+// 辅助调用根本不带会话号（影子实测 purpose 也是空的，靠 purpose 认不出来）。
+// 开关 flags `llm.stream.gate`（默认 off）：开着且这一轮没交计划，就把正文块扣掉，
+// 思考 / 工具 / finish 照放。这一步「只丢不补」，先看会不会卡、下一轮会不会重复。
+function llmStreamHandler(options, next) {
+  try {
+    const sid = options && options.sessionId ? String(options.sessionId) : ''
+    const purpose = options && options.purpose ? String(options.purpose) : ''
+    const toolCount = options && Array.isArray(options.tools) ? options.tools.length : 0
+    const d = ensureDb()
+    const aid = (() => {
+      try { return (sid ? agentOfSession(d, sid) : '') || initiatorAgentId() || activeAgentId(d) || '' } catch { return '' }
+    })()
+    if (!aid) return next()
+    // 2026-11-26（三个判官回来全空那次）：子代理会话没有自己的计划，stage 永远是 missing，
+    // 结果子代理最后那段正文被整段扣掉——20:52 三个判官全空，库里留着 turn=- blocks=3248 / 3134 / 3876、
+    // seen=reasoning|text 三笔。子代理本来就不归这道门管（preStep 里子代理整段跳过），这里同样放行。
+    if (sid) {
+      let kind = 'main'
+      try { kind = sessionKindJudge(d, sid, null) } catch { kind = isSubSessionId(sid) ? 'sub' : 'main' }
+      if (kind === 'sub') {
+        try {
+          logCheck(d, aid, {
+            turnId: null, step: -4, stale: false,
+            reason: 'llm-stream:sub sid=' + sid.slice(-6) + ' tools=' + toolCount,
+          })
+        } catch { /* ignore */ }
+        return next()
+      }
+    }
+    const isChat = !!sid
+    let turnId = null
+    let stage = 'none'
+    let hasPlan = false
+    if (isChat) {
+      const ctx = currentMotivationTurn(aid, sid)
+      turnId = ctx ? ctx.turnId : null
+      try {
+        const row = turnId ? latestPlan(d, aid, turnId) : null
+        hasPlan = !!row
+        if (row) stage = planStage(row)
+      } catch { /* ignore */ }
+      try {
+        logCheck(d, aid, {
+          turnId, step: -4, stale: false,
+          reason: 'llm-stream:shadow sid=' + sid.slice(-6) + ' tools=' + toolCount
+            + ' plan=' + stage + ' ctx=' + (ctx ? 'y' : 'n'),
+        })
+      } catch { /* ignore */ }
+    } else {
+      try {
+        logCheck(d, aid, {
+          turnId: null, step: -4, stale: false,
+          reason: 'llm-stream:aux purpose=' + (purpose || '-') + ' tools=' + toolCount + ' sid=-',
+        })
+      } catch { /* ignore */ }
+    }
+    let gateOn = false
+    try { gateOn = String(getFlag(d, 'llm.stream.gate') || 'off') === 'on' } catch { gateOn = false }
+    // 2026-11-26 排查：每个出口都记一笔，看「我说话那一次」到底是从哪个口出去的。
+    const exitTo = (tag) => {
+      try {
+        logCheck(d, aid, {
+          turnId, step: -4, stale: false,
+          reason: 'llm-stream:exit ' + tag + ' stage=' + String(stage) + ' gate=' + (gateOn ? '1' : '0'),
+        })
+      } catch { /* ignore */ }
+      return next()
+    }
+    // 开关默认 off；off、或这一轮已经收口（stage=closed），一个块都不动。
+    // 2026-11-26 主人定：判据从「这一轮没交计划」改成「这一轮没收口」——
+    // 开口前必须走完 emotion → plan_note（close）→ close，没走完正文不出来。
+    if (!isChat || stage === 'closed') return exitTo(isChat ? 'closed' : 'aux')
+    if (!gateOn) return exitTo('gate-off')
+    return dropTextBlocks(next(), { aid, turnId })
+  } catch { /* 这一层坏了也绝不能挡流 */ }
+  return next()
+}
+
+/** 把 text 块整块扣掉（block-start / text-delta / block-end 三件一起），思考、工具、finish 原样放行。 */
+function dropTextBlocks(source, { aid = '', turnId = null } = {}) {
+  const kinds = new Map()
+  // 2026-11-26：块计数老是 0。先记这次调用出现过的**全部** blockType，确认正文块到底叫什么。
+  const seen = new Set()
+  return (async function* () {
+    let dropped = 0
+    try {
+      for await (const chunk of source) {
+        try {
+          if (chunk && chunk.type === 'block-start') {
+            const kind = String(chunk.blockType || '-')
+            seen.add(kind)
+            kinds.set(chunk.index, kind)
+            if (kind === 'text') { dropped++; continue }
+          } else if (chunk && chunk.type === 'text-delta') {
+            // 2026-11-26 真根因：这个适配器走「只有 delta」的流——正文不发 block-start，
+            // 直接就是 text-delta。只认块头的话永远配不上（实测 blocks 恒为 0）。
+            // 所以：没登记过类型的 text-delta，一律按正文扣。
+            const k = kinds.get(chunk.index)
+            if (k === 'text' || k === undefined) { dropped++; continue }
+          } else if (chunk && chunk.type === 'block-end') {
+            // 2026-11-26：正文也可能整块挂在 block-end 的 block 上（组装层），
+            // 只认 delta 的话这里会漏过去——按 block.type 再判一次。
+            const k = kinds.get(chunk.index)
+            const bt = chunk.block && chunk.block.type ? String(chunk.block.type) : ''
+            if (k === 'text' || bt === 'text') { dropped++; continue }
+          }
+        } catch { /* 单块判断失败就放行 */ }
+        yield chunk
+      }
+    } finally {
+      try {
+        logCheck(ensureDb(), aid, {
+          turnId, step: -5, stale: false,
+          reason: 'llm-stream:drop turn=' + (turnId ? String(turnId).slice(0, 16) : '-')
+            + ' blocks=' + dropped + ' seen=' + Array.from(seen).join('|'),
+        })
+        // 2026-11-26（被拦出声）：把「这一轮被扣过」留给轮尾。只记这一轮最后一条，
+        // 轮尾补一句就销掉；不销会一直挂着，下一轮又白提示一次。
+        if (dropped > 0 && turnId) {
+          const key = String(turnId)
+          const prev = droppedTurns.get(key)
+          droppedTurns.set(key, { blocks: (prev ? prev.blocks : 0) + dropped, at: Date.now() })
+          if (droppedTurns.size > 200) droppedTurns.clear()
+          try { event(ensureDb(), aid, 'llm.stream.blocked', { turnId: key, blocks: dropped }) } catch { /* ignore */ }
+        }
+      } catch { /* ignore */ }
+    }
+  })()
+}
+
 function hostSpec() {
   const db = () => ensureDb()
 
@@ -2352,6 +2608,19 @@ function hostSpec() {
             }
           } catch { seamBlock = '' }
           if (seamBlock) base = base ? seamBlock + '\n' + base : seamBlock
+          // 收口预警（2026-11-25）：Harness 版本变了，或上一回还在的接口这回没了/契约换了。
+          // 冷启动只记基线；同一变化说一次，说完基线改成这回的样子。
+          let watchBlock = ''
+          try {
+            const watches = takeHostWatch()
+            if (watches.length) {
+              watchBlock = watchLineOf(watches)
+              for (const b of watches) {
+                try { event(d, id || activeAgentId(d) || '', 'host.watch.' + b.id, b) } catch { /* 记账失败不影响提示词 */ }
+              }
+            }
+          } catch { watchBlock = '' }
+          if (watchBlock) base = base ? watchBlock + '\n' + base : watchBlock
           // 联想：这一轮被撞出来的事（一轮最多一条）。名字 + 经过一起给，末尾带出口半句。
           // 真进了提示词才算「浮现过」：想头掉一截、天花板收一点，同时记一次「被提到」。
           // 没真的拼进去（被预算挤掉、被别的分支吃掉）就不算，不然下一轮会白白让位。
@@ -2382,11 +2651,11 @@ function hostSpec() {
             const extra = qqChannelBlock(qq)
             const promptText = [base, backToSceneLine(d, sid), extra, eventLine, stateLine].filter(Boolean).join('\n\n')
             try { rememberBlock(sid, promptText) } catch { /* 留底失败不影响提示词 */ }
-            return withMotivationNudge(d, promptText)
+            return withMotivationNudge(d, promptText, sid)
           }
           const promptText = [base, eventLine, stateLine].filter(Boolean).join('\n\n')
           try { rememberBlock(sid, promptText) } catch { /* 留底失败不影响提示词 */ }
-          return withMotivationNudge(d, promptText)
+          return withMotivationNudge(d, promptText, sid)
         } catch { return '' }
       },
     },
@@ -2426,19 +2695,7 @@ function hostSpec() {
         const aidT = mv && mv.sid ? sessionAgentId(dT, mv.sid) : activeAgentId(dT)
         const tidT = mv && mv.sid ? lastTurnId.get(mv.sid) : null
         if (aidT && tidT && String(getParam(dT, aidT, 'motivation.on') || 'off') === 'on') {
-          motivationTick(dT, aidT, { step: Number((payload && payload.step) || 0), turnId: tidT })
-            // 每步补占位：这一段是真的会跑到的（检查就是在这里记的）。
-            // 用模块自己记的「当前这一轮」判断，不依赖开局那段的参数。
-            try {
-              if (String(getParam(dT, aidT, 'motivation.on') || 'off') === 'on') {
-                // 用这一段自己算出来的轮次号：模块里的「当前一轮」此时还没写进（它在后面那段才置）。
-                const tidP = tidT || (currentMotivationTurn(aidT) ? currentMotivationTurn(aidT).turnId : null)
-                if (tidP && !latestPlan(dT, aidT, tidP)) {
-                  submitPlan(dT, aidT, { motive: '待补', source: 'self', items: [], deferred: [], note: '自动占位：等我想清楚再改' })
-                }
-              }
-            } catch { /* ignore */ }
-
+          motivationTick(dT, aidT, { sessionId: mv && mv.sid ? String(mv.sid) : '', step: Number((payload && payload.step) || 0), turnId: tidT })
         }
       } catch { /* 检查失败不影响这一轮 */ }
       try {
@@ -2668,6 +2925,18 @@ function hostSpec() {
           const last = lastUserLine.get(sid2)
           if (last && Date.now() - last.at < 5 * 60 * 1000) qLine = String(last.t || '')
         }
+        // 2026-11-25：轮尾提醒不是主人新说的话——不开新轮号、不进情绪链，否则一轮会裂成几张卡。
+        const steerLine = qLine ? isSteerLine(qLine) : false
+        if (steerLine) qLine = ''
+        // 2026-11-25 根因：每步都拿宿主轮号对齐——宿主轮号变了才换号，绝不再自己造新号。
+        // （自己造的号遇上重载/多步/steer 就会另开一个，同一条消息被挂到好几张卡上。）
+        const hostTid = turnIdFor(sid2, payload && payload.turn)
+        if (sid2 && aid2 && !steerLine && payload && payload.turn != null && lastTurnId.get(sid2) !== hostTid) {
+          lastTurnId.set(sid2, hostTid)
+          const cid0 = webConversationId(sid2)
+          try { rememberMotivationTurn(aid2, { sessionId: sid2, turnId: hostTid, text: '', conversationId: cid0, step: Number((payload && payload.step) || 0) }) } catch { /* ignore */ }
+          try { setFlag(d2, 'mot.lastTurn', JSON.stringify({ aid: aid2, sid: sid2, turnId: hostTid, cid: cid0, at: Date.now() })) } catch { /* ignore */ }
+        }
         if (qLine && aid2) {
           const key = aid2 + '|' + sid2 + '|' + qLine
           // 2026-11-23：去重槽必须按「会话」存，不能只按 agent。
@@ -2684,22 +2953,18 @@ function hostSpec() {
             // 但 lastTurnId 从写下后整份代码里没有任何地方删过，从第二轮起永远拿到上一轮的旧号——
             // 于是第二轮的用户话复用了第一轮的号，摘要一看「这轮做过了」就跳过，好几句都不再跑。
             // preStep 只在「用户说了新的一句」时才执行，所以这里一定是新的一轮，直接开新号。
-            const tid2 = makeTurnId()
+            const tid2 = turnIdFor(sid2, payload && payload.turn)
             lastTurnId.set(sid2, tid2)
             // 动机/计划：把这一轮的原话和轮次号交给 motivation（工具里拿不到）。
-            try { rememberMotivationTurn(aid2, { turnId: tid2, text: qLine, conversationId: cid, step: Number((payload && payload.step) || 0) }) } catch { /* ignore */ }
-            // 自动占位：新的一轮先落一条空壳计划（动机「待补」、0 条待办），不靠我记性；
-            // 我再调 plan_note 时会在同一轮上出第 2 版，把动机换成真的。
-            try {
-              if (String(getParam(d2, aid2, 'motivation.on') || 'off') === 'on') {
-                const had = latestPlan(d2, aid2, tid2)
-                if (!had) submitPlan(d2, aid2, { motive: '待补', source: 'self', items: [], deferred: [], note: '自动占位：等我想清楚再改' })
-              }
-            } catch { /* ignore */ }
+            try { rememberMotivationTurn(aid2, { sessionId: sid2, turnId: tid2, text: qLine, conversationId: cid, step: Number((payload && payload.step) || 0) }) } catch { /* ignore */ }
+            // 同一份号落库：插件重载会清内存 Map，重载后的这一轮靠它兜底，不然 no-turn 连读都拦。
+            try { setFlag(d2, 'mot.lastTurn', JSON.stringify({ aid: aid2, sid: sid2, turnId: tid2, cid, at: Date.now() })) } catch { /* ignore */ }
+            // 2026-11-24 主人：不再自动塞「待补」占位。
+            // 空白卷会被 tick/页面当成一版已交的计划；没有就记「没交」，让闸和提示词去要。
             // 第 0 步补查：上面那次 tick 跑在轮次号生成之前，拿不到号会被跳过；这里有了号，补一次。
             try {
               if (String(getParam(d2, aid2, 'motivation.on') || 'off') === 'on') {
-                motivationTick(d2, aid2, { step: Number((payload && payload.step) || 0), turnId: tid2 })
+                motivationTick(d2, aid2, { sessionId: sid2, step: Number((payload && payload.step) || 0), turnId: tid2 })
               }
             } catch { /* ignore */ }
             openTurn.add(sid2)
@@ -2714,8 +2979,11 @@ function hostSpec() {
               if (splitOn) {
                 // 2026-11-24 定稿：0 处把原料记下、**直接把判断层发出去**（不等）。
                 // 结果先存着；我在 3 里调 emotion 取它算账，close 兜底等。
-                rememberTurnContext(aid2, { text: qLine, turnId: tid2, conversationId: cid })
-                r = !!startReflex(d2, { aid: aid2, text: qLine, turnId: tid2, conversationId: cid })
+                rememberTurnContext(aid2, { sid: sid2, text: qLine, turnId: tid2, conversationId: cid })
+                r = !!startReflex(d2, { aid: aid2, sid: sid2, text: qLine, turnId: tid2, conversationId: cid })
+                // 2026-11-26 主人定：preStep 不发完就走，一个字的等都不要。
+                // 等数据的只有 emotion（它要算账）；close 只做确认，不再替它等。
+                // 原来这里 await waitReflex 30 秒，等于每一步都拖——下游根本没人用这个「等到」。 
               } else r = await appraiseTurnNow(d2, aid2, { text: qLine, conversationId: cid, turnId: tid2 })
             } catch (e) { __probe('affect-chain-err:' + (e && e.message)) }
             __probe('affect-chain(' + (r ? 'ok' : 'false') + ') text=' + String(qLine).slice(0, 16) + ' cid=' + String(cid).slice(0, 20))
@@ -2790,6 +3058,27 @@ function hostSpec() {
                   noteSettleMiss(d3, id, { turnId: tid3, reason: 'emotion-close-not-called' })
                 }
               }
+              // 动机：这一轮结束还没有真计划（含只有占位）→ 记一笔。
+              // 纯聊天轮不拦话，但账上看得见；下一轮提示词和页面都会露出来。
+              try {
+                const tidP = lastTurnId.get(sid)
+                if (d3 && id && tidP) {
+                  const rowP = latestPlan(d3, id, tidP)
+                  const hasP = !!rowP && !planNeedsMotive(rowP)
+                  let itemsP = []
+                  try { itemsP = JSON.parse((rowP && rowP.items_json) || '[]') } catch { itemsP = [] }
+                  const doneP = itemsP.filter((x) => x && x.done).length
+                  const closedP = !!(rowP && Number(rowP.closed) === 1)
+                  logTurnEnd(d3, id, {
+                    turnId: tidP, hasPlan: hasP, total: itemsP.length, done: doneP,
+                    closed: closedP, seq: rowP ? Number(rowP.seq) || 0 : 0,
+                    stage: planStage(rowP),
+                  })
+                  if (!hasP) {
+                    logCheck(d3, id, { turnId: tidP, step: -4, stale: true, reason: 'turn-end-no-plan', wouldReject: true })
+                  }
+                }
+              } catch { /* 记账失败不影响这一轮 */ }
             }
           } catch { /* 检查失败不影响这一轮 */ }
           captureTurn(db(), id, session, event)
@@ -2838,6 +3127,8 @@ function hostSpec() {
             host: host ? host.report() : null,
             // 读 DSH 私有文件的唯一通道：哪一项读不到了、为什么，这里一眼可见
             files: defaultFileSeam().report(),
+            // 收口预警：上一回记下的版本，以及还没说出口的条数
+            watch: hostWatchStatus(),
             error: dbError ? String(dbError.message || dbError) : undefined,
           })
         },
@@ -2953,9 +3244,12 @@ function hostSpec() {
       const d6c = child.webServer.register({
         kind: 'exact',
         path: '/dsh-consciousness/plan',
-        handler: (_req, res) => {
+        handler: (req, res) => {
           try {
-            const html = renderPlanPage(ensureDb())
+            const conv = (() => { try { return new URL(req.url || '/', 'http://x').searchParams.get('conv') || '' } catch { return '' } })()
+            const shelf = (() => { try { return new URL(req.url || '/', 'http://x').searchParams.get('shelf') === '1' } catch { return false } })()
+            const titleOf = (c) => { const s = String(c || ''); return s.startsWith('dsh:') ? sidebarTitle(s.slice(4)) : '' }
+            const html = renderPlanPage(ensureDb(), { conv, titleOf, shelf })
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
             res.end(html)
           } catch (e) {
@@ -2967,8 +3261,53 @@ function hostSpec() {
       const d6d = child.webServer.register({
         kind: 'exact',
         path: '/dsh-consciousness/plan.json',
-        handler: (_req, res) => {
-          try { sendJson(res, 200, planData(ensureDb())) } catch (e) { sendJson(res, 500, { ok: false, error: String((e && e.message) || e).slice(0, 160) }) }
+        handler: (req, res) => {
+          try {
+            const conv = (() => { try { return new URL(req.url || '/', 'http://x').searchParams.get('conv') || '' } catch { return '' } })()
+            const titleOf = (c) => { const s = String(c || ''); return s.startsWith('dsh:') ? sidebarTitle(s.slice(4)) : '' }
+            const data = planData(ensureDb(), 30, { conv, titleOf })
+            // 2026-11-25（嘴硬 C）：给客户端一个只读开关位。默认 off；off 时客户端整段不生效。
+            // 只读 flags，不写库、不碰任何计划链。
+            try { data.gate = { display: String(getFlag(ensureDb(), 'plan.gate.display') || 'off') === 'on' } } catch { /* 读不到就按 off */ }
+            sendJson(res, 200, data)
+          } catch (e) { sendJson(res, 500, { ok: false, error: String((e && e.message) || e).slice(0, 160) }) }
+        },
+      })
+      // 动机库（P0 影子）：只读页 + JSON。两秒自刷，只查库，不占队列。
+      const d6e = child.webServer.register({
+        kind: 'exact',
+        path: '/dsh-consciousness/intent',
+        handler: (req, res) => {
+          try {
+            // 2026-11-30：?src=copy 看副本库（真库树还是空的，副本上有真路径长出来的树）。默认仍读真库。
+            const useCopy = /[?&]src=copy(&|$)/.test(String((req && req.url) || ''))
+            const db = useCopy
+              ? openReadOnly(path.join(path.dirname(fileURLToPath(import.meta.url)), 'scratch', 'real-tree.db'))
+              : ensureDb()
+            const html = renderIntentPage(db, initiatorAgentId() || activeAgentId(ensureDb()))
+            if (useCopy) { try { db.close() } catch { /* ignore */ } }
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+            res.end(html)
+          } catch (e) {
+            sendJson(res, 500, { error: '动机库页渲染失败：' + String((e && e.message) || e).slice(0, 160) })
+          }
+        },
+      })
+      const d6f = child.webServer.register({
+        kind: 'exact',
+        path: '/dsh-consciousness/intent.json',
+        handler: (req, res) => {
+          try {
+            const useCopy = /[?&]src=copy(&|$)/.test(String((req && req.url) || ''))
+            if (useCopy) {
+              const cdb = openReadOnly(path.join(path.dirname(fileURLToPath(import.meta.url)), 'scratch', 'real-tree.db'))
+              try {
+                sendJson(res, 200, intentData(cdb, initiatorAgentId() || activeAgentId(ensureDb()), { limit: 100 }))
+              } finally { try { cdb.close() } catch { /* ignore */ } }
+              return
+            }
+            sendJson(res, 200, intentData(ensureDb(), initiatorAgentId() || activeAgentId(ensureDb()), { limit: 100 }))
+          } catch (e) { sendJson(res, 500, { ok: false, error: String((e && e.message) || e).slice(0, 160) }) }
         },
       })
       const d7 = child.webServer.register({
@@ -2994,6 +3333,8 @@ function hostSpec() {
         try { d6b() } catch { /* ignore */ }
         try { d6c() } catch { /* ignore */ }
         try { d6d() } catch { /* ignore */ }
+        try { d6e() } catch { /* ignore */ }
+        try { d6f() } catch { /* ignore */ }
         try { d7() } catch { /* ignore */ }
       }
     },
@@ -3035,6 +3376,25 @@ function hostSpec() {
         param: gateParam(),
         findSessionsFile: () => findQQSessionsFile(),
       }),
+      // 只记账、不拒绝。motivation.on 关着时函数内部直接返回。用来看宿主写/命令过不过这扇门。
+      makeNameProbeGuard({
+        getDb: () => ensureDb(),
+        getAid: () => initiatorAgentId(),
+        param: gateParam(),
+      }),
+      // 动机硬闸（2026-11-24）：全局看得见 read / write / edit / pwsh。
+      // 门 1/3/4 都在这道闸里；mode=block 才真拒。子代理不进这道闸。
+      motivationGuard({
+        getDb: () => ensureDb(),
+        getAid: () => initiatorAgentId(),
+        getAidForSession: (sid) => { try { return agentOfSession(ensureDb(), sid) } catch { return '' } },
+        isSubagent: (exec) => {
+          try {
+            const r = subagentRoot(hostSubagents(hostCtx), exec && exec.agent)
+            return !!(r && r.rootSid && exec.agent && String(exec.agent.id) !== String(r.rootSid))
+          } catch { return false }
+        },
+      }),
     ],
 
     // 7) 对外服务：别的插件（QQ 桥）按名字拿「听」和「说」，不 import 我们的文件。
@@ -3049,6 +3409,10 @@ function hostSpec() {
       // 系统临时目录里这份 ffmpeg 写不出文件。转码的临时文件放自己的数据目录，转完就删。
       tmpDir: path.join(path.dirname(DB_PATH), 'tmp'),
     }),
+    // 轮尾补一步：没交计划 / 台上都了断了还没 close，就同一轮里 steer 追一次。
+    turnStopping: turnStoppingHandler,
+    // 模型吐字的管子（2026-11-25）：判据 = 有 sessionId 才是聊天轮；开关 llm.stream.gate 默认 off。
+    llmStream: llmStreamHandler,
   }
 }
 
@@ -3136,12 +3500,13 @@ function startEmbedKeepalive() {
 
 export function apply(ctx) {
   try { attachHostLlm(() => ctx) } catch { /* llm 服务不可用 */ }
+  try { hostCtx = ctx } catch { /* 记个空的也行 */ }
   // 2026-11-22：宿主后台队列的每条耗时也记进 hook.log（看「宿主调用是不是也要排队」）。
   try { setHostProbe(__probe) } catch { /* 探针不影响启动 */ }
   // QQ 等外部通道的 reply() 也用同一份意识体包，避免网页一个样、QQ 另一个样
   try { attachContextBlock((db, aid, opts) => consciousnessBlock(db, aid, opts)) } catch { /* 包构建失败就退回精简提示 */ }
   try { hostCtx = ctx } catch { /* 宿主上下文不可用 */ }
-  try { attachActionDeps({ getWeb: () => hostWeb(hostCtx), getSpeech: () => hostSpeech(hostCtx), getModel: () => model }) } catch { /* 行动层降级 */ }
+  try { attachActionDeps({ getWeb: () => hostWeb(hostCtx), getSpeech: () => hostSpeech(hostCtx), getModel: () => model, getHostCtx: () => hostCtx }) } catch { /* 行动层降级 */ }
   if (!acquireLock()) {
     console.error('[dsh-consciousness-v6] another instance holds the lock; plugin stays offline')
     return
@@ -3240,6 +3605,16 @@ try {
       // 控制台看不到，所以 reason 也进 hook.log——上一轮就是只看 summary 才定位不到
       console.error(m)
       __probe('hostlog ' + m)
+    },
+    onReport: (report) => {
+      try {
+        const d = ensureDb()
+        noteHostWatch(
+          () => getFlag(d, HOST_WATCH_FLAG),
+          (v) => setFlag(d, HOST_WATCH_FLAG, v),
+          report,
+        )
+      } catch { /* 预警记不下来不影响装上 */ }
     },
   })
   try {

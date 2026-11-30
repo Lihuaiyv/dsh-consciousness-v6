@@ -75,6 +75,7 @@ await t('思考字数 / 正文长度 / 用量 / 档位都收得到，正文照�
   assert.equal(stats.outputChars, 13)
   assert.equal(stats.finish, 'stop')
   assert.equal(stats.effort, 'low', '档位要按模型声明的大小写回填（传 LOW 用 low）')
+  assert.equal(host.seen.cfgs[0].reasoningEffort, 'low', '档位要写进 prepareCall 的 config，不能只放在第三个回调里')
   assert.deepEqual(stats.usage, { inputTokens: 900, outputTokens: 120, reasoningTokens: 96 })
   assert.ok(stats.blocks.includes('reasoning') && stats.blocks.includes('text'), '收到哪些块要留一份')
   assert.ok(Number(stats.ms) >= 0)
@@ -160,6 +161,33 @@ await t('空正文且没说原因：抛 empty（消息里带思考字数与用�
   assert.equal(err.empty, true)
   assert.match(String(err.message), /思考 6 字/)
   assert.match(String(err.message), /其中思考 6/)
+})
+
+await t('chat 也能传档 / 收 stats（总结那块走 chat，2026-11-25 加）', async () => {
+  const host = fakeHost({
+    chunks: [
+      { type: 'reasoning-delta', text: '想一想' },
+      { type: 'text-delta', text: '{"events":[]}' },
+      { type: 'usage', usage: { inputTokens: 300, outputTokens: 40, reasoningTokens: 12 } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ],
+  })
+  const m = say(host)
+  const stats = {}
+  const out = await m.chat([{ role: 'system', content: 's' }, { role: 'user', content: 'u' }], 800, false, 0.2, { reasoningEffort: 'low', stats })
+  assert.equal(out, '{"events":[]}')
+  assert.equal(host.seen.cfgs[0].reasoningEffort, 'low', 'chat 的档位也要进 prepareCall 的 config')
+  assert.equal(host.seen.cfgs[0].maxTokens, 800)
+  assert.equal(stats.reasoningChars, 3)
+  assert.equal(stats.effort, 'low')
+})
+
+await t('chat 不传 extra：跟以前一样，宿主默认档', async () => {
+  const host = fakeHost({ chunks: [{ type: 'text-delta', text: '{"events":[]}' }, { type: 'finish', reason: { kind: 'stop' } }] })
+  const m = say(host)
+  const out = await m.chat([{ role: 'user', content: 'u' }], 100)
+  assert.equal(out, '{"events":[]}')
+  assert.equal(host.seen.configs[0].reasoningEffort, undefined)
 })
 
 console.log(`\n通过 ${pass.length} / ${pass.length + fail.length}`)

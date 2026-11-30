@@ -3,6 +3,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { ensureSangguanSchema } from './modules/sangguan/schema.js'
 import { ensureMotivationSchema } from './modules/motivation.js'
+import { ensureIntentSchema } from './modules/intent.js'
 import { RECOVERED_TABLES, RECOVERED_REST } from './schema_recovered.js'
 
 const SCHEMA = `
@@ -746,7 +747,7 @@ CREATE INDEX IF NOT EXISTS idx_browse_domain ON browse_items(agent_id, domain);
 function backupBeforeUpgrade(file) {
   try {
     if (!fs.existsSync(file)) return
-    const probe = new DatabaseSync(file, { readOnly: true })
+    const probe = new DatabaseSync(file, { readOnly: true, timeout: 8000 })
     let v = 0
     try { const r = probe.prepare('SELECT version FROM schema_meta').get(); v = Number(r && r.version || 0) } catch { v = 0 } finally { probe.close() }
     if (!(v > 0 && v < 13)) return
@@ -759,10 +760,20 @@ function backupBeforeUpgrade(file) {
   } catch { /* 备份失败不阻断；迁移只加列 */ }
 }
 
+/**
+ * 只读打开一份库（2026-11-30）：给「拿副本库看树」用。
+ * 不做备份、不跑 schema 迁移——副本只用来读，缺表就是缺表。
+ */
+export function openReadOnly(file) {
+  return new DatabaseSync(file, { readOnly: true, timeout: 2000 })
+}
+
 export function openDb(file) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   backupBeforeUpgrade(file)
-  const db = new DatabaseSync(file)
+  // 默认 timeout=0：别的连接正写着就立刻抛 database is locked。
+  // 脚本和插件经常同时打开这一份库，等最多 8 秒再失败（node:sqlite 的 timeout 即 busy_timeout）。
+  const db = new DatabaseSync(file, { timeout: 8000 })
   // 2026-11-12：老库的原文表先改名成碎片表，再跑 SCHEMA。
   // 顺序不能反：SCHEMA 里会 CREATE TABLE IF NOT EXISTS fragments，先跑就会建一张空表，改名就撞上了。
   try { db.exec('ALTER TABLE raw_turns RENAME TO fragments') } catch { /* 已迁或新库 */ }
@@ -830,6 +841,10 @@ export function openDb(file) {
   try { db.exec('ALTER TABLE proposals ADD COLUMN expect TEXT') } catch { /* 已存在 */ }
   try { db.exec('ALTER TABLE proposals ADD COLUMN risk TEXT') } catch { /* 已存在 */ }
   try { db.exec('ALTER TABLE proposals ADD COLUMN rollback_plan TEXT') } catch { /* 已存在 */ }
+  // 2026-11-29：上推判官的结论跟着那一版走，不再靠时间配对（配对会闪一下就丢）。
+  try { db.exec('ALTER TABLE plan ADD COLUMN judge_json TEXT') } catch { /* 已存在 */ }
+  // 2026-11-30：因果判决跟这一版走，读口不用扫 events。
+  try { db.exec('ALTER TABLE plan ADD COLUMN upwalk_json TEXT') } catch { /* 已存在 */ }
   try { db.exec('ALTER TABLE proposals ADD COLUMN deficit TEXT') } catch { /* 已存在 */ }
   try { db.exec('ALTER TABLE drive_state ADD COLUMN smooth TEXT') } catch { /* 已存在 */ }
   try { db.exec('ALTER TABLE drive_state ADD COLUMN unlocked TEXT') } catch { /* 已存在 */ }
@@ -999,6 +1014,12 @@ try { db.exec('CREATE INDEX IF NOT EXISTS idx_event_agent ON events(agent_id, cr
     ensureMotivationSchema(db)
   } catch (e) {
     console.warn('[motivation] 建表跳过：', e && e.message)
+  }
+  // 动机库（intent）：P0 只建表 + 给 plan 补 line_id，不读、不注入。
+  try {
+    ensureIntentSchema(db)
+  } catch (e) {
+    console.warn('[intent] 建表跳过：', e && e.message)
   }
   // 一次性迁移：0~1 的 mood → -1~1 的 slow / total（已有记录不覆盖）
   try {

@@ -56,10 +56,26 @@ export function writeChatTurns(db, aid, {
   mode = null,
 } = {}) {
   const m = resolveMode(db, aid, mode)
+  // 2026-11-25：轮尾提醒（steer）是塞进下一步的 user 消息，但它不是主人说的话，不许写进聊天记录冒充原话。
+  // 认两种文案：带前缀的新版、以及没有前缀的旧版（12:36 那批）。
+  const userText = String(user ?? '')
+  const userIsSteer = /^（轮尾提醒，不是主人说的）/.test(userText) || /^先调 plan_note[：:]/.test(userText)
+  if (!userIsSteer) {
+    // 2026-11-25：同一句话在 2 分钟内只留一行——会话事件重复触发时轮号可能不同，只按 turn 判去重会漏，
+    // 于是旧话被挂到新卡上。按文字 + 时间窗去重，真重复（隔一会儿又说一遍）不受影响。
+    let dupUser = false
+    try {
+      const since = new Date((Date.parse(at) || Date.now()) - 2 * 60 * 1000).toISOString()
+      dupUser = !!db.prepare("SELECT id FROM chat_turns WHERE agent_id=? AND role='user' AND text=? AND created_at >= ? LIMIT 1")
+        .get(aid, userText, since)
+    } catch { dupUser = false }
+    if (!dupUser) {
+      db.prepare('INSERT INTO chat_turns(id,agent_id,role,text,pack,mood,created_at,conversation_id,turn_id,mode) VALUES(?,?,?,?,?,?,?,?,?,?)')
+        .run(nid('cht_'), aid, 'user', userText, packUser, mood, at, conversationId, turnId || null, m)
+    }
+  }
   // 2026-11-15（D59）：先把〔留〕的句子摘出来，正文里不留标记；留下来的单独记一条（带来源）。
   const { clean: agentText, pins } = extractPins(agent)
-  db.prepare('INSERT INTO chat_turns(id,agent_id,role,text,pack,mood,created_at,conversation_id,turn_id,mode) VALUES(?,?,?,?,?,?,?,?,?,?)')
-    .run(nid('cht_'), aid, 'user', String(user ?? ''), packUser, mood, at, conversationId, turnId || null, m)
   db.prepare('INSERT INTO chat_turns(id,agent_id,role,text,pack,mood,created_at,conversation_id,turn_id,mode) VALUES(?,?,?,?,?,?,?,?,?,?)')
     .run(nid('cht_'), aid, 'agent', String(agentText ?? ''), packAgent, mood, now(), conversationId, turnId || null, m)
   if (pins.length) {

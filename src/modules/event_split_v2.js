@@ -1,8 +1,8 @@
 /**
- * 切事件 v2（ES-Mem 路线）——**未接线，别 import 进生产路径**。
+ * 切事件 v2（ES-Mem 路线）。
  *
- * 隔离要求：这份文件不 import src/modules/event_split.js，不读旧的冷/热库，不碰 hot_events。
- * 唯一入口：docs/功能/2-记忆-写与切事/切事件-基石/基石-切事件-2026-11-17.md
+ * 2026-11-18 起 worker 在 `events.cut.v2.mode=shadow|on` 时调用 `writeEventsV2`。
+ * 仍不写 cold_events / hot_events。判缝和出件的主路径在 event_cut_v4.js，本文件供它读碎片、写库。
  *
  * 分工（照基石 §4）：
  *   ① loadRows           读碎片（只读 fragments）
@@ -11,16 +11,14 @@
  *   ④ candidateBoundaries 段内相邻耦合度 → 低分位候选点
  *   ⑤ refineBoundaries   只对候选点：取前后 L 轮，模型在固定标签里选 + 置信度
  *   ⑥ buildEvents        真边界之间的连续区间成一件（成员由代码算，不交给模型）
- *   ⑦ writeEventsV2      写 events_v2 + event_members
- *   ⑧ describeBoundary   Level 1：写「A 结束了，转到 B」那句当检索锚
- *
- * 现在（2026-11-17）：①②③④ 已实现，⑤⑥⑦⑧ 还是 TODO。
+ *   ⑦ writeEventsV2      写 events_v2 + event_members（worker 已接）
+ *   ⑧ describeBoundary   Level 1 那句检索锚：还没有这个函数
  */
 
 import crypto from 'node:crypto'
 import { localDayBounds } from '../db.js'
 
-export const V2_NOTE = '切事件 v2：读碎片 / 候选边界 / 写事件库 v2 已实现；worker 未接线'
+export const V2_NOTE = '切事件 v2：写库已接 worker（flags.events.cut.v2.mode）；不写冷热库'
 
 /** Stage 2 固定标签集，不许模型自由发挥（基石 §4.3）。 */
 export const BOUNDARY_LABELS = ['Topic_Shift', 'Topic_Intro', 'Detail_Elaborate', 'Direct_Resp']
@@ -41,6 +39,12 @@ const NOISE = [
   // 2026-11-18：宿主派子代理的任务书（1000+ 字、整条无一句人话）。
   // 11-14 那天 11 个 <5 句「碎件」里有 4 个就是它；全库约 28 条。写口 text.js 同步修。
   /^(?:你是一个「[^」]{1,12}」子代理|你是本会话的团队成员|你是编码助手，工作目录|你是研究助理。任务：|你是实验执行员|你是情绪标注员[。，,]|你是(?:一个)?判定器[，。：]|你是只读审阅员[。，]|你是(?:严格的)?(?:文档审稿人|反方辩护人|实现核查员))/,
+  // 2026-11-26（D106）：机器消息新样式兜底——写口已按 form='machine' 挡新行，这里兜历史。
+  /^<system-reminder/i,
+  /^<goal_(?:round|complete)>/i,
+  /^Time sampled/i,
+  /^Current runtime context/i,
+  /^你的任务：/,
   /^(```|[{[]|\||## )/,
 ]
 
@@ -61,11 +65,12 @@ export function loadRows(db, aid, day) {
   // 子代理会话的 id 是纯 uuid（8-4-4-4-12），主会话是 dsh:… / session-…；按会话来源挡，比按内容花样挡干净。
   // 2026-11-19 主人定：子代理会话照进碎片库（审计用），但进库时就明确标出来；切事读口按标记 + 会话来源挡。
   // 新行由 appendTurn 写 meta.sessionKind='sub'；旧行没有标记，用纯 uuid 格式兜底。
-  const rows = db.prepare(`SELECT id, turn_id, role, text, created_at, session_id
+  const rows = db.prepare(`SELECT id, turn_id, role, text, created_at, session_id, form
     FROM fragments
     WHERE agent_id=? AND role IN ('user','assistant') AND created_at >= ? AND created_at < ?
       AND session_id NOT LIKE '________-____-____-____-____________'
       AND COALESCE(json_extract(meta,'$.sessionKind'),'') <> 'sub'
+      AND COALESCE(form,'text') <> 'machine'
     ORDER BY created_at`).all(aid, start, end)
   const clean = []
   for (const r of rows) {
@@ -196,12 +201,9 @@ export function candidateBoundaries(rows, vecs, { quantile = 0.04 } = {}) {
   return { segs, candidates, threshold, scored: score.length, all: score }
 }
 
-// TODO(⑥)：buildEvents —— 真边界之间的连续区间成一件；成员由代码按区间填
-// TODO(⑧)：describeBoundary —— Level 1 那句检索锚
-
 /** 泛词：当抓手等于没抓手。只挡「谁都说得出口」的词，不挡专名。 */
 const CUE_STOP = new Set([
-  '继续', '好了', '好的', '这个', '那个', '这里', '那里', '问题', '事情', '东西', '事情',
+  '继续', '好了', '好的', '这个', '那个', '这里', '那里', '问题', '事情', '东西',
   '工作', '生活', '时间', '一下', '一句', '两句', '我们', '你们', '他们', '什么', '怎么',
   '为什么', '可以', '不是', '没有', '就是', '然后', '现在', '刚才', '之前', '两个', '三个',
   '上面', '下面', '一个', '自己', '这样', '那样', '是的', '对的', '行', '好', '嗯', '收到',

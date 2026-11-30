@@ -458,6 +458,357 @@
       }, label)
     }
 
+    /* =================================================== gate probe + fold
+     * 2026-11-25 · 嘴硬 C：轮尾探针 + 「没交计划就暂扣正文」。
+     *
+     * 结构（2026-11-25 用真实探针读出来的，别再猜）：
+     *   最终回答步  [data-chat-flow-kind="assistant-step"][data-chat-group-part="response"][data-chat-turn="<宿主轮号>"]
+     *   轮尾        [data-chat-flow-kind="turn-tail"]，同样带 data-chat-turn
+     *   turnTail 的 props：{ turn: { turn, start, end, status, steps, data }, sessionId }
+     *   其余 assistant-step 都是 data-chat-group-part="reasoning"（带 data-turn-process-hidden），不管。
+     *
+     * 开关（localStorage）：
+     *   dshc.gate.display = 'on'  → 折叠 + 红字；默认 off 时既不折也不提示，只留探针按钮
+     *   dshc.gate.probe   = 'on'  → 探针往 console 打；<pre> 面板和按钮一直都在
+     *
+     * 判据：plan.json 的 rows 里找 turnId 以 turn_h<宿主轮号>_ 开头的行。
+     *   有   → 交过 → 什么都不做（绝不动已交的轮）
+     *   没有 → 没交 → 折这一轮的回答步 + 轮尾红字
+     *   拿不到宿主轮号 / 接口失败 / 查不清 → 什么都不做
+     *
+     * 只折「页面上最新一轮」：plan.json 只带最近 30 版计划，旧轮的计划早被挤出窗口，
+     * 不挡这一下，翻旧会话会把早就交过计划的正文折掉。
+     */
+    const GATE_PROBE = {
+      scan: null,   // 最近挂载那个实例的重扫函数（点「探针」时用它拿最新 DOM）
+      plan: null,   // { at, promise } plan.json 的短缓存：一轮里若干个轮尾不各拉一次
+      note: '',     // 最近一次的判定结果，写进 <pre>，主人截图就能看到为什么折/不折
+      display: null, // plan.json 带回来的 gate.display（flags: plan.gate.display=on）
+    }
+    const GATE_DISPLAY_KEY = 'dshc.gate.display'
+    const GATE_PROBE_KEY = 'dshc.gate.probe'
+    const GATE_FOLD_ATTR = 'data-dshc-gate-fold'
+    const GATE_STYLE_ID = 'dshc-gate-fold-style'
+    // 探针顺手把几种可能的结构都扫一遍，只读，试错没有副作用。
+    const GATE_SELECTORS = [
+      '[data-chat-flow-kind]', '[data-chat-group-part]', '[data-chat-turn]',
+      '[data-node-kind]', '[data-slot]', '[data-message-role]', '[data-role]', '[data-agent-step]',
+    ]
+
+    /** 只在真浏览器里挂。node 侧测试桩的 body 没有 nodeType；浏览器里 body.nodeType 一定是 1。 */
+    function gateHasRealDom() {
+      return typeof document !== 'undefined' && !!document.body && document.body.nodeType === 1
+    }
+
+    function gateStr(v) {
+      try { return String(v == null ? '' : v) } catch { return '' }
+    }
+
+    function gateFlag(name) {
+      try { return String(window.localStorage.getItem(name) || '') === 'on' } catch { return false }
+    }
+
+    /** 宿主轮号：props.turn.turn（真实结构，2026-11-25 确认）。只收纯数字。 */
+    function gateHostTurn(props) {
+      const t = props && props.turn
+      const v = t && typeof t === 'object' ? t.turn : ''
+      const s = gateStr(v).trim()
+      return /^\d{1,9}$/.test(s) ? s : ''
+    }
+
+    /** 开关两路：localStorage 临时旁路，或 flags 表 plan.gate.display=on（plan.json 里带回来）。 */
+    function gateDisplayOn() { return gateFlag(GATE_DISPLAY_KEY) || GATE_PROBE.display === true }
+
+    /** 最终回答步的选择器。宿主轮号只收数字，拼进属性值里不会带引号。 */
+    function gateResponseSelector(hostTurn) {
+      return '[data-chat-flow-kind="assistant-step"][data-chat-group-part="response"][data-chat-turn="' + hostTurn + '"]'
+    }
+
+    function gateEnsureFoldStyle() {
+      if (!document.head || document.getElementById(GATE_STYLE_ID)) return
+      try {
+        const st = document.createElement('style')
+        st.id = GATE_STYLE_ID
+        st.textContent = '[' + GATE_FOLD_ATTR + '="1"]{display:none !important}'
+        document.head.appendChild(st)
+      } catch { /* 样式挂不上就只靠 inline style */ }
+    }
+
+    /** 把这一轮的回答步折起来；返回折了几个（写进探针面板）。 */
+    function gateHideSteps(hostTurn) {
+      let list = []
+      try { list = document.querySelectorAll(gateResponseSelector(hostTurn)) } catch { list = [] }
+      for (const el of list) {
+        if (!el) continue
+        try {
+          if (el.getAttribute(GATE_FOLD_ATTR) !== '1') el.setAttribute(GATE_FOLD_ATTR, '1')
+          if (el.style && el.style.display !== 'none') el.style.display = 'none'
+        } catch { /* 单个节点失败不影响别的 */ }
+      }
+      return list.length
+    }
+
+    function gateUnhideSteps(hostTurn) {
+      let list = []
+      try { list = document.querySelectorAll(gateResponseSelector(hostTurn)) } catch { list = [] }
+      for (const el of list) {
+        if (!el) continue
+        try {
+          if (el.getAttribute(GATE_FOLD_ATTR) === '1') {
+            el.removeAttribute(GATE_FOLD_ATTR)
+            if (el.style) el.style.display = ''
+          }
+        } catch { /* ignore */ }
+      }
+    }
+
+    /** 页面上最大的宿主轮号：只折最新一轮，别把旧轮的正文折掉（见文件头）。 */
+    function gateNewestHostTurn() {
+      let max = -1
+      let list = []
+      try { list = document.querySelectorAll('[data-chat-turn]') } catch { list = [] }
+      for (const el of list) {
+        const v = gateStr(el && el.getAttribute ? el.getAttribute('data-chat-turn') : '').trim()
+        if (/^\d{1,9}$/.test(v)) max = Math.max(max, Number(v))
+      }
+      return max
+    }
+
+    function gateProbeTag(el) {
+      const tag = gateStr(el && el.tagName).toLowerCase() || '?'
+      let cls = ''
+      try { cls = gateStr(el.className).trim().replace(/\s+/g, '.') } catch { cls = '' }
+      return tag + (cls ? '.' + cls.slice(0, 90) : '')
+    }
+
+    function gateProbeLine(el, n) {
+      const attrs = []
+      try {
+        const list = el.attributes || []
+        for (let i = 0; i < list.length; i++) {
+          const a = list[i]
+          if (!a || !a.name || a.name.indexOf('data-') !== 0) continue
+          attrs.push(a.name + '=' + JSON.stringify(gateStr(a.value).slice(0, 60)))
+        }
+      } catch { /* 拿不到属性就算了 */ }
+      return '#' + n + ' ' + gateProbeTag(el) + (attrs.length ? ' ' + attrs.join(' ') : '')
+    }
+
+    /** props 的结构（只记键名和浅值）：轮号在 props.turn.turn，顺手把 sessionId 也露出来。 */
+    function gateProbeProps(props) {
+      if (!props || typeof props !== 'object') return '(none)'
+      const out = []
+      let keys = []
+      try { keys = Object.keys(props) } catch { keys = [] }
+      for (const k of keys.slice(0, 40)) {
+        let v = ''
+        try {
+          const x = props[k]
+          if (x == null) v = String(x)
+          else if (typeof x === 'string') v = JSON.stringify(x.slice(0, 40))
+          else if (typeof x === 'number' || typeof x === 'boolean') v = String(x)
+          else if (Array.isArray(x)) v = '[array ' + x.length + ']'
+          else if (typeof x === 'object') {
+            let ks = []
+            try { ks = Object.keys(x) } catch { ks = [] }
+            v = '{' + ks.slice(0, 8).join(',') + (ks.length > 8 ? ',…' : '') + '}'
+          } else v = typeof x
+        } catch { v = '(?)' }
+        out.push(k + ':' + v)
+      }
+      return out.join(' ') || '(empty)'
+    }
+
+    /** plan.json：rows 只记「交过的轮」；按会话取，别拿别的会话同号轮当交过。 */
+    function gateFetchPlan(sid) {
+      const now = Date.now()
+      const key = gateStr(sid)
+      if (GATE_PROBE.plan && GATE_PROBE.plan.at && GATE_PROBE.plan.sid === key && now - GATE_PROBE.plan.at < 2000) return GATE_PROBE.plan.promise
+      const url = '/dsh-consciousness/plan.json' + (key ? '?conv=' + encodeURIComponent('dsh:' + key) : '')
+      const promise = fetch(url, { cache: 'no-store' })
+        .then((r) => r.json())
+        .then((j) => {
+          const plan = j && j.ok !== false ? j : null
+          GATE_PROBE.display = !!(plan && plan.gate && plan.gate.display === true)
+          return plan
+        })
+        .catch(() => null)
+      GATE_PROBE.plan = { at: now, sid: key, promise }
+      return promise
+    }
+
+    /** true=这一轮交过 / false=确实没有 / null=查不到（接口失败也算查不到）。 */
+    function gatePlanHasTurn(plan, hostTurn) {
+      if (!plan || !hostTurn) return null
+      const prefix = 'turn_h' + hostTurn + '_'
+      const rows = Array.isArray(plan.rows) ? plan.rows : []
+      for (const r of rows) {
+        if (r && gateStr(r.turnId).indexOf(prefix) === 0) return true
+      }
+      return false
+    }
+
+    function GateTurnTail(props) {
+      const hostTurn = gateHostTurn(props)
+      const [fold, setFold] = useState(false)
+      const wrapRef = useRef(null)
+
+      // 探针：只读。按钮和 <pre> 全页只留一份；点「探针」先重扫再展开，看到的一定是当下。
+      // console 只在 dshc.gate.probe=on 时打，平时不吵。
+      useEffect(() => {
+        const collect = () => {
+          const lines = []
+          const wrap = wrapRef.current
+          let root = null
+          try {
+            const anchor = document.querySelector('[data-chat-flow-kind="assistant-step"], [data-chat-turn]')
+            root = (anchor && anchor.parentElement) || document.body || null
+          } catch { root = null }
+          const seen = new Set()
+          for (const sel of GATE_SELECTORS) {
+            let list = []
+            try { list = root ? root.querySelectorAll(sel) : [] } catch { list = [] }
+            for (let i = 0; i < list.length && seen.size < 60; i++) {
+              const el = list[i]
+              if (!el || seen.has(el)) continue
+              seen.add(el)
+              lines.push(gateProbeLine(el, seen.size))
+            }
+          }
+          // 这一截轮尾自己的祖先链：折叠时按哪一层认轮
+          const path = []
+          let node = wrap
+          for (let i = 0; i < 12 && node && node.tagName; i++) { path.push(gateProbeTag(node)); node = node.parentElement }
+          lines.push('tail-path ' + (path.join(' < ') || '(empty)'))
+          // props 结构 + 宿主轮号：决定折叠到底能不能判
+          lines.push('props ' + gateProbeProps(props)
+            + ' hostTurn=' + (hostTurn || '(none)')
+            + ' sid=' + (gateStr(props && props.sessionId) || '(none)'))
+          lines.push('display=' + (gateDisplayOn() ? 'on' : 'off')
+            + ' probe=' + (gateFlag(GATE_PROBE_KEY) ? 'on' : 'off')
+            + (GATE_PROBE.note ? ' · ' + GATE_PROBE.note : ''))
+          return lines
+        }
+        const paint = () => {
+          const lines = collect()
+          if (gateFlag(GATE_PROBE_KEY)) {
+            for (const line of lines) { try { console.log('[gate-probe]', line) } catch { /* ignore */ } }
+          }
+          let pre = document.getElementById('dshc-gate-probe-pre')
+          if (!pre && document.body) {
+            pre = document.createElement('pre')
+            pre.id = 'dshc-gate-probe-pre'
+            pre.style.cssText = 'position:fixed;right:8px;top:86px;z-index:2147483000;display:none;margin:0;padding:8px 10px;max-width:62vw;max-height:42vh;overflow:auto;background:rgba(12,12,14,.92);color:#d8d8dc;border:1px solid rgba(255,255,255,.18);border-radius:8px;font:11px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all;'
+            document.body.appendChild(pre)
+          }
+          if (pre) pre.textContent = lines.join('\n')
+          return lines
+        }
+        const scan = () => { paint() }
+        if (!document.getElementById('dshc-gate-probe-btn') && document.body) {
+          const btn = document.createElement('button')
+          btn.type = 'button'
+          btn.id = 'dshc-gate-probe-btn'
+          btn.textContent = '探针'
+          btn.style.cssText = 'position:fixed;top:52px;right:12px;z-index:2147483000;opacity:.5;border:1px solid rgba(255,255,255,.3);background:rgba(20,20,20,.9);color:#fff;border-radius:8px;padding:2px 8px;font:11px/16px ui-sans-serif,system-ui,sans-serif;cursor:pointer;'
+          btn.onclick = () => {
+            const pre = document.getElementById('dshc-gate-probe-pre')
+            if (!pre) return
+            const show = pre.style.display === 'none' || !pre.style.display
+            if (show && GATE_PROBE.scan) GATE_PROBE.scan()
+            pre.style.display = show ? 'block' : 'none'
+          }
+          document.body.appendChild(btn)
+        }
+        GATE_PROBE.scan = scan
+        paint()
+        return () => { if (GATE_PROBE.scan === scan) GATE_PROBE.scan = null }
+      }, [])
+
+      // 判定：开关开着、有宿主轮号、而且是页面上最新一轮，才去问 plan.json。
+      // 带上 sessionId：不同会话都有 turn_h1_，不按会话取会把没交的轮误判成交过。
+      useEffect(() => {
+        let alive = true
+        if (!hostTurn) { setFold(false); return () => { alive = false } }
+        ;(async () => {
+          try {
+            const plan = await gateFetchPlan(props && props.sessionId)
+            if (!alive) return
+            // 开关跟着 plan.json 走（flags: plan.gate.display=on）；localStorage 只是临时旁路。
+            if (!gateDisplayOn()) { setFold(false); return }
+            const has = gatePlanHasTurn(plan, hostTurn)
+            const newest = gateNewestHostTurn()
+            const latest = newest < 0 || Number(hostTurn) >= newest
+            const verdict = has === false && latest
+            GATE_PROBE.note = 'turn=' + hostTurn
+              + ' plan=' + (has === true ? 'has' : has === false ? 'none' : 'unknown')
+              + ' newest=' + newest
+              + ' → ' + (verdict ? 'fold' : 'skip')
+            setFold(verdict)
+            if (GATE_PROBE.scan) GATE_PROBE.scan()
+          } catch {
+            if (alive) setFold(false)
+          }
+        })()
+        return () => { alive = false }
+      }, [hostTurn, props && props.sessionId])
+
+      // 折叠 + 盯住 React 重渲染。只折这一轮的 response 步；卸下时把标记摘掉、显示还回去。
+      useEffect(() => {
+        if (!fold || !hostTurn) return
+        gateEnsureFoldStyle()
+        gateHideSteps(hostTurn)
+        // 观察容器：从轮尾往上找第一个「子树里装着这一轮回答步」的祖先。
+        // 轮尾节点本身只有 turn-tail，不装正文，停在它身上就盯不到 React 重建的正文了。
+        const wrap = wrapRef.current
+        let box = wrap
+        let found = null
+        for (let i = 0; i < 24 && box && box.parentElement; i++) {
+          try {
+            if (typeof box.querySelector === 'function' && box.querySelector(gateResponseSelector(hostTurn))) { found = box; break }
+          } catch { /* 拿不到就继续往上 */ }
+          box = box.parentElement
+        }
+        box = found || document.body
+        const Ctor = (typeof window !== 'undefined' && window.MutationObserver)
+          || (typeof MutationObserver !== 'undefined' ? MutationObserver : null)
+        let obs = null
+        if (Ctor && box) {
+          try {
+            // MutationObserver 的回调是微任务，宿主重渲染落 DOM 之后、浏览器绘制之前跑，
+            // 所以重新折上是同一帧内完成，不会先亮一下。
+            obs = new Ctor(() => { gateHideSteps(hostTurn) })
+            obs.observe(box, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ['style', 'class', GATE_FOLD_ATTR, 'data-chat-group-part', 'data-chat-flow-kind'],
+            })
+          } catch { obs = null }
+        }
+        return () => {
+          try { if (obs) obs.disconnect() } catch { /* ignore */ }
+          gateUnhideSteps(hostTurn)
+        }
+      }, [fold, hostTurn])
+
+      // 外层 span 只用来拿 DOM 引用（认轮、找观察容器）；没红字时 display:none，不占地方。
+      return h('span', {
+        ref: wrapRef,
+        className: 'dshc-gate-tail',
+        style: fold ? undefined : { display: 'none' },
+      }, fold ? h('div', {
+        title: '嘴硬 C · 没交计划，正文暂扣（dshc.gate.display=on 才生效）',
+        style: {
+          margin: '2px 0 0',
+          fontSize: 11.5,
+          lineHeight: '18px',
+          color: 'var(--dsw-alias-state-error-primary, #e5484d)',
+          opacity: 0.9,
+          userSelect: 'none',
+        },
+      }, '这轮没交计划，正文已暂扣') : null)
+    }
     return {
       inject: ['slots'],
       apply(ctx) {
@@ -490,6 +841,18 @@
           order: 40,
           label: '空格说话',
         }, MicBridge)), 'dsh-consciousness: voice bridge')
+        // 2026-11-25 嘴硬 C：轮尾挂一个只读探针 + 没交计划就折这一轮的正文（开关见 gate 段文件头）。
+        // 只在真浏览器里挂：这个组件整段只读 DOM，node 侧的假 document 里它渲染不出东西，
+        // 别挂进去让 test/client-render.test.mjs 的「渲染出来是空的」多一条假红。
+        if (gateHasRealDom()) {
+          const GateTail = (props) => h(GateTurnTail, props)
+          ctx.effect(() => ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
+            name: 'conversation.chat.turnTail',
+            id: 'consciousness-gate-probe',
+            order: 80,
+            label: '没交计划提示',
+          }, GateTail)), 'dsh-consciousness: gate probe')
+        }
         // 2026-11-22：模型调用看板常驻右下角。平时只读 /local/status（纯内存，不碰进程），
         // 「看进程」点一下才拉一次 /local/live，不自动轮询——主进程不该被一块看板拖住。
         // 注意顺序：13-ModelBoard.js 必须排在 12 之前，否则本文件末尾的 return 会让它整段不执行。

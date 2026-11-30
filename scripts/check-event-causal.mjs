@@ -20,6 +20,7 @@ import { openDb } from '../src/db.js'
 import {
   buildBaseGraph, baseEdgesOf, loadBody, formatBodyLine, formatWhyLine, readLine, intentOf,
   coverageOf, gramOverlap, writeJudgedEdges, demoteIfStill, computePull, WEAK_PULL, PULL, COVERAGE_TARGET,
+  textOfModelOut, judgePair,
 } from '../src/modules/event_causal.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -196,6 +197,26 @@ ck('体：门槛再高也不会把主轴弄丢', hiBody.size >= 1 && hiBody.head
 
 db.close()
 for (const f of [file, file + '-wal', file + '-shm']) { try { fs.unlinkSync(f) } catch { /* 清理 */ } }
+
+// D102：本地模型返回的是 { text, ms, model }，不是字符串。整包拿去 JSON.parse 会变成 [object Object]。
+const modelObj = {
+  text: '{"relation":"continue","direction":"A_to_B","confidence":0.9,"evidence":"主人让我把花.md 里的整节删掉","why":"接着做"}',
+  ms: 4, model: 'qwen3:14b', swapped: false,
+}
+ck('取文本：对象取出 text，不是 [object Object]', textOfModelOut(modelObj) === modelObj.text && !textOfModelOut(modelObj).includes('[object Object]'), textOfModelOut(modelObj))
+ck('取文本：字符串原样通过', textOfModelOut('  {"a":1}') === '  {"a":1}')
+ck('取文本：空对象和空值都是空串', textOfModelOut({}) === '' && textOfModelOut(null) === '' && textOfModelOut(undefined) === '')
+const storyD102 = '主人让我把花.md 里的整节删掉，然后回滚'
+const ev = (title) => ({ title, story: storyD102, startAt: '2026-11-10T10:00:00.000Z' })
+const fromObject = await judgePair(null, ev('删一节'), ev('回滚'), { localFn: async () => modelObj })
+ck('判边：返回对象时 raw 不是 [object Object]，关系能解析',
+  fromObject.judge === 'local' && fromObject.relation === 'continue' && fromObject.ok === true && !String(fromObject.raw).includes('[object Object]'),
+  fromObject)
+const emptyJudge = await judgePair(null, ev('删一节'), ev('回滚'), { localFn: async () => ({ text: '', ms: 1, model: 'qwen3:14b' }) })
+ck('判边：空文本降到规则，不当成判过',
+  emptyJudge.judge === 'rule' && emptyJudge.relation === 'none' && !String(emptyJudge.raw).includes('[object Object]'),
+  emptyJudge)
+
 const fail = checks.filter((c) => !c.ok)
 console.log(`\n${checks.length - fail.length}/${checks.length} 过`)
 if (fail.length) { console.error('底图验收失败:', fail.length); process.exit(1) }

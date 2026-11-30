@@ -150,6 +150,9 @@ export function makeNameProbeGuard({ getDb, getAid, param } = {}) {
     try {
       const name = String((execution && execution.name) || '')
       if (!name) return undefined
+      let on = 'off'
+      try { on = String((typeof param === 'function' ? param('motivation.on') : 'off') || 'off') } catch { on = 'off' }
+      if (on !== 'on') return undefined
       const db = typeof getDb === 'function' ? getDb() : null
       if (!db) return undefined
       const aid = typeof getAid === 'function' ? String(getAid() || '') : ''
