@@ -29,6 +29,7 @@ export const WRITES = Object.freeze({
   cut: ['events_v2', 'event_members'],
   frame: ['frame_shadow', 'frame_edges'],
   v4: ['affect_v4_shadow', 'affair_rows', 'chain_runs', 'chain_steps'],
+  causal: ['event_edges'],
   affect: ['affect_baseline', 'affect_episodes', 'affect_events', 'affect_review', 'affect_samples', 'affect_state', 'affect_trigger', 'affect_user_read', 'affect_v3'],
   feel: ['affect_feel'],
   drive: ['action_log', 'action_ports', 'budgets', 'cooldowns', 'drive_state'],
@@ -267,6 +268,11 @@ export const OWNERSHIP = {
       'events', 'memory_items', 'agent_params', 'persona', 'changes',
       'affect_samples', 'affect_state', 'conflicts', 'proactive',
     ],
+  },
+  causal: {
+    // 判边：旧底图（冷热库上的边）+ 新库上的候选和判边。只加边，不合并事件。
+    files: ['modules/event_causal.js', 'modules/event_causal_v2.js', 'modules/event_candidate_v2.js'],
+    tables: ['event_edges', 'events', 'hot_events', 'cold_events', 'events_v2'],
   },
   v4: {
     // 判断层：三递质的公式、这一轮的判断、链的账、现在的读口。旧的情绪动力（parts/affect）不在这里。

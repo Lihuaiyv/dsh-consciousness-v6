@@ -792,6 +792,29 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-判断层.md，打假里判断层那条拿掉。这些文件别删，这一轮的情绪还在走它们。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'causal',
+    name: '判边',
+    role: '器官',
+    chain: '链上',
+    judge: '混合',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/event_causal.js · buildBaseGraph',
+    files: [
+      'src/modules/event_causal.js',
+      'src/modules/event_causal_v2.js',
+      'src/modules/event_candidate_v2.js',
+    ],
+    entry: 'buildBaseGraph / writeJudgedEdges / textOfModelOut / judgePair（src/modules/event_causal.js）；judgePairV2 / judgeDayV2（src/modules/event_causal_v2.js）；scoreCandidates（src/modules/event_candidate_v2.js）',
+    exam: { file: 'scripts/check-event-causal.mjs', score: '48/48', note: '四条底图边 / 只加边不合并 / 覆盖不少于九成五 / 线是一句话 / 模型返回对象能取出文本，48 道' },
+    assert: '表：event_edges；读：buildBaseGraph / writeJudgedEdges / textOfModelOut；回退：causal-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'causal-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-判边.md，打假里判边那条拿掉。三份文件别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */

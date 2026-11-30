@@ -218,6 +218,8 @@ ck('判边：空文本降到规则，不当成判过',
   emptyJudge)
 
 const fail = checks.filter((c) => !c.ok)
-console.log(`\n${checks.length - fail.length}/${checks.length} 过`)
+const passed = checks.length - fail.length
+console.log('\n通过 ' + passed + ' / ' + checks.length)
+console.log(passed + '/' + checks.length + ' 过')
 if (fail.length) { console.error('底图验收失败:', fail.length); process.exit(1) }
 console.log('底图验收 ok — 只加边、不合并；覆盖 ≥95%；线是一句话')

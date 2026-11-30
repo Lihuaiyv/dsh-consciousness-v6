@@ -437,6 +437,15 @@ const CASES = [
     importFrom: "'../src/modules/affect_v4_shadow.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '判边：模型返回整包当字符串（取文本失效）',
+    impl: 'src/modules/event_causal.js',
+    exam: 'scripts/check-event-causal.mjs',
+    from: '  if (out && typeof out === \'object\') return String(out.text ?? \'\')',
+    to: '  if (out && typeof out === \'object\') return String(out)',
+    importFrom: "'../src/modules/event_causal.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0
@@ -453,7 +462,9 @@ for (let i = 0; i < CASES.length; i++) {
     continue
   }
   const mutant = implPath.replace(/\.js$/, '.sabotage-' + i + '.js')
-  const examCopy = examPath.replace(/\.test\.mjs$/, '.sabotage-' + i + '.test.mjs')
+  let examCopy = examPath.replace(/\.test\.mjs$/, '.sabotage-' + i + '.test.mjs')
+  // 考卷不叫 *.test.mjs 时，替换不会改路径。绝不能把正本当成副本删掉。
+  if (examCopy === examPath) examCopy = examPath + '.sabotage-' + i + '.mjs'
   // {MUTANT}：从考卷目录出发的相对路径，给需要换单个函数来源的卷子用（比如开口从 features 拿一半名字）
   const mutantRel = path.relative(path.dirname(examPath), mutant).replace(/\\/g, '/')
   fs.writeFileSync(mutant, implText.replace(c.from, c.to))
@@ -472,7 +483,7 @@ for (let i = 0; i < CASES.length; i++) {
     }
   } finally {
     try { fs.unlinkSync(mutant) } catch { /* 已删 */ }
-    try { fs.unlinkSync(examCopy) } catch { /* 已删 */ }
+    if (examCopy !== examPath) { try { fs.unlinkSync(examCopy) } catch { /* 已删 */ } }
   }
 }
 
