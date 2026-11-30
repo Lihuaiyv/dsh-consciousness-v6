@@ -464,6 +464,15 @@ const CASES = [
     importFrom: "'../src/modules/pair_judge.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '冷热库：硬顶不再停（到了次数还往下切）',
+    impl: 'src/modules/event_split.js',
+    exam: 'scripts/check-event-batch.mjs',
+    from: '      if (calls >= maxCalls) { stopped = \'cap\'; return { stop: true } }',
+    to: '      if (false) { stopped = \'cap\'; return { stop: true } }',
+    importFrom: "'../src/modules/event_split.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0

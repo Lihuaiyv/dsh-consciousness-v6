@@ -30,6 +30,7 @@ export const WRITES = Object.freeze({
   frame: ['frame_shadow', 'frame_edges'],
   v4: ['affect_v4_shadow', 'affair_rows', 'chain_runs', 'chain_steps'],
   causal: ['event_edges'],
+  hotlib: ['cold_events', 'hot_events'],
   gateway: ['local_calls', 'host_calls'],
   affect: ['affect_baseline', 'affect_episodes', 'affect_events', 'affect_review', 'affect_samples', 'affect_state', 'affect_trigger', 'affect_user_read', 'affect_v3'],
   feel: ['affect_feel'],
@@ -274,6 +275,11 @@ export const OWNERSHIP = {
     // 模型通道：本地唯一队列、三块排序、本地包装、宿主队列。参数写死，不在这里改。
     files: ['modules/local_gateway.js', 'modules/queue_policy.js', 'modules/local_llm.js', 'modules/host_llm.js'],
     tables: ['local_calls', 'host_calls'],
+  },
+  hotlib: {
+    // 冷热库：旧切事写入、批量断点、忽然想起、漂、候选池。新事件库不在这五个文件里。
+    files: ['modules/event_write.js', 'modules/event_split.js', 'modules/event_recall.js', 'modules/event_drift.js', 'modules/candidate_pool.js'],
+    tables: ['cold_events', 'hot_events', 'fragments', 'chat_turns', 'affect_state', 'affect_v3', 'surface_queue', 'events'],
   },
   causal: {
     // 判边：旧底图（冷热库上的边）+ 新库上的候选和判边。只加边，不合并事件。

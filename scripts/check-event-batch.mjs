@@ -16,8 +16,9 @@ import { writeColdEvents } from '../src/modules/event_write.js'
 
 const P = path.join(os.tmpdir(), 'dsh-check-event-batch-' + Date.now() + '.db')
 let fails = 0
+let passed = 0
 const ok = (name, cond, extra) => {
-  if (cond) { console.log('PASS', name) } else { fails++; console.log('FAIL', name, extra ? JSON.stringify(extra) : '') }
+  if (cond) { passed++; console.log('PASS', name) } else { fails++; console.log('FAIL', name, extra ? JSON.stringify(extra) : '') }
 }
 
 try {
@@ -122,4 +123,5 @@ try {
 } finally {
   try { fs.rmSync(P) } catch { /* 清理失败不影响结论 */ }
 }
+console.log('通过 ' + passed + ' / ' + (passed + fails))
 process.exit(fails ? 1 : 0)

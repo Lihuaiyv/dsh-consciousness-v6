@@ -864,6 +864,31 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-抽取管线.md，打假里抽取管线那条拿掉。五个文件别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'hotlib',
+    name: '冷热库',
+    role: '器官',
+    chain: '链上',
+    judge: '混合',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/event_write.js · writeColdEvents',
+    files: [
+      'src/modules/event_write.js',
+      'src/modules/event_split.js',
+      'src/modules/event_recall.js',
+      'src/modules/event_drift.js',
+      'src/modules/candidate_pool.js',
+    ],
+    entry: 'writeColdEvents / cueGate（src/modules/event_write.js）；splitDayBatch（src/modules/event_split.js）；recallEvents（src/modules/event_recall.js）；tickWant / markSurfaced（src/modules/event_drift.js）；collectCandidates / pickOne（src/modules/candidate_pool.js）',
+    exam: { file: 'scripts/check-event-batch.mjs', score: '11/11', note: '工作段和日常段都切成事 / 引文是原文 / 断点续切 / 硬顶到了就停 / 尾巴长出来再切，11 道' },
+    assert: '表：cold_events / hot_events；读：writeColdEvents / splitDayBatch / recallEvents；回退：hotlib-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'hotlib-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-冷热库.md，打假里冷热库那条拿掉。五个文件别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */
