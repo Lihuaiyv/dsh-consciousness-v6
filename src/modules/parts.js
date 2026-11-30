@@ -1180,6 +1180,28 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-会话账.md，打假里会话账那条拿掉。conversations.js 别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'claim',
+    name: '主张状态',
+    role: '器官',
+    chain: '链上',
+    judge: '机器',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/claim_state.js · classifyClaim',
+    files: [
+      'src/modules/claim_state.js',
+      'src/modules/passport.js',
+    ],
+    entry: 'classifyClaim / setClaimState / pendingClaims（src/modules/claim_state.js）；topicOfFactKey / passportLine（src/modules/passport.js）',
+    exam: { file: 'test/claim-state.test.mjs', score: '33/33', note: '还没做完先记 pending / 做完了记 done / 转述不算自己的待办 / na 不落行 / 作废的不再待核对，33 道' },
+    assert: '表：memory_claims；读：classifyClaim / setClaimState / passportLine；回退：claim-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'claim-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-主张状态.md，打假里主张状态那条拿掉。两个文件别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */

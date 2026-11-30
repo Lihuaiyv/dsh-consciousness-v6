@@ -59,6 +59,7 @@ export const WRITES = Object.freeze({
   phrase: [],
   residue: [],
   conv: ['conversations'],
+  claim: ['memory_claims'],
   // 听见 / 出声只搬字节；语音基线记一张一人一行的小表（只存滚动平均，不存音频）。
   voice: ['voice_baseline'],
   // 收信认件 / 画板不写库。微信收信写聊天账本；水位走共享 flags，不在这里声明。
@@ -233,6 +234,11 @@ export const OWNERSHIP = {
     // 会话账：外部通道这段话归哪个意识体。和网页 bindings 分开。只写 conversations，开关走 flags。
     files: ['modules/conversations.js'],
     tables: ['conversations', 'flags', 'agents'],
+  },
+  claim: {
+    // 主张状态：这条还没做完还算不算。护照只读时间，不改记忆。
+    files: ['modules/claim_state.js', 'modules/passport.js'],
+    tables: ['memory_claims', 'memory_items', 'agent_params', 'fact_archive', 'memory_timeline', 'diaries', 'fragments', 'episodes'],
   },
   algo: {
     files: [

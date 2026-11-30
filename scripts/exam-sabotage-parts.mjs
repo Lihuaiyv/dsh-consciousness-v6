@@ -581,6 +581,15 @@ const CASES = [
     importFrom: "'../src/modules/conversations.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '主张状态：还没做完不再先判未完成（次序反了）',
+    impl: 'src/modules/claim_state.js',
+    exam: 'test/claim-state.test.mjs',
+    from: '  if (PENDING.test(s)) {',
+    to: '  if (false) {',
+    importFrom: "'../src/modules/claim_state.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0
