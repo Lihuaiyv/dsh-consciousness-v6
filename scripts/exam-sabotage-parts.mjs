@@ -473,6 +473,15 @@ const CASES = [
     importFrom: "'../src/modules/event_split.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '三观引擎：一夜审议不再封顶（N_delib 失效）',
+    impl: 'src/modules/sangguan/deliberate.js',
+    exam: 'test/sangguan-s5.test.mjs',
+    from: '    if (did.length + skipped.length >= cap) break',
+    to: '    if (false) break',
+    importFrom: "'../src/modules/sangguan/deliberate.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0

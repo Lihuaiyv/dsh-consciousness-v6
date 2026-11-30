@@ -393,6 +393,7 @@ export const OWNERSHIP = {
       'api', 'ask_track', 'bridge', 'budget', 'catalog', 'config', 'core', 'deliberate', 'draft', 'elev', 'errors', 'events', 'explain', 'fast', 'fold',
       'gates', 'http_chat', 'index', 'inject', 'intake', 'ledger', 'liveness', 'llm', 'machine', 'night', 'open', 'practice',
       'precedent', 'projection', 'purge', 'schema', 'seed', 'sim', 'summary', 'tags', 'templates', 'theta', 'trial', 'ulid', 'verdict',
+      'blind', 'constitution', 'corpus', 'draftfeed', 'draftrun', 'lanes', 'merge', 'meta', 'pledge', 'recall', 'retire', 'revision', 'score', 'speak', 'values_intake', 'violate', 'vweights',
     ].map((f) => 'modules/sangguan/' + f + '.js').concat(['modules/sangguan/draftstore.js']),
     tables: [
       'claim_events', 'persona_claims', 'claim_questions', 'claim_kappa', 'claim_predictions', 'claim_evidence',
@@ -401,6 +402,8 @@ export const OWNERSHIP = {
       'claim_llm_cache', 'claim_purge', 'sangguan_drafts', 'flags', 'chat_turns',
       // intake 只读：旧通道变成候选，不写这些表
       'memory_items', 'conflicts', 'diaries', 'rel_person', 'drive_state', 'action_log',
+      // 车道和语料只读这些旧表，不写
+      'fragments', 'episodes', 'preferences', 'taboos',
     ],
   },
   host: {
