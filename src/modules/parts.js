@@ -1085,6 +1085,25 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-上一句.md，打假里上一句那条拿掉。last_sentence.js 别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'phrase',
+    name: '语感句',
+    role: '器官',
+    chain: '链上',
+    judge: '机器',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/speech_words.js · validateVoice',
+    files: ['src/modules/speech_words.js'],
+    entry: 'validateVoice / generateVoice / recordVoice / voiceStale（src/modules/speech_words.js）',
+    exam: { file: 'test/speech-words.test.mjs', score: '60/60', note: '感觉/情绪/情感拦住 / 有点不拦 / 8 到 24 字 / 重样不收 / 没有模型退回模板，60 道' },
+    assert: '表：events；读：validateVoice / generateVoice / recordVoice；回退：phrase-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'phrase-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-语感句.md，打假里语感句那条拿掉。speech_words.js 别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */

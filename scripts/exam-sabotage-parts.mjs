@@ -536,6 +536,15 @@ const CASES = [
     importFrom: "'../src/modules/last_sentence.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '语感句：「感觉」不再拦（禁词少一个）',
+    impl: 'src/modules/speech_words.js',
+    exam: 'test/speech-words.test.mjs',
+    from: 'export const VOICE_BANNED = [\'感觉\', \'情绪\', \'情感\']',
+    to: 'export const VOICE_BANNED = [\'情绪\', \'情感\']',
+    importFrom: "'../src/modules/speech_words.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0
