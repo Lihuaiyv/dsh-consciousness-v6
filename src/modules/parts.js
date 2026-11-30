@@ -729,7 +729,7 @@ export const PARTS = [
       'src/modules/event_split_v2.js',
     ],
     entry: 'cutDayV4（src/modules/event_cut_v4.js）；writeEventsV2 / loadRows（src/modules/event_split_v2.js）',
-    exam: { file: 'scripts/check-event-cut-v2.mjs', score: '25/25', note: '假模型切一天 / 成员不重不漏 / 标题不重 / 线索至少两个 / 冷热库不动，25 道' },
+    exam: { file: 'scripts/check-event-cut-v2.mjs', score: '26/26', note: '假模型切一天 / 成员不重不漏 / 标题不重 / 线索至少两个 / 冷热库不动 / 隔 7 小时不硬切，26 道' },
     assert: '表：events_v2 / event_members；读：cutDayV4 / writeEventsV2；回退：cut-before-part',
     swaps: [],
     rollback: {
@@ -955,6 +955,28 @@ export const PARTS = [
     rollback: {
       pointer: 'sgengine-before-part',
       note: '回退 = 从零件册删掉本行，删 零件-三观引擎.md，打假里三观引擎那条拿掉。这 48 个文件别删。别整文件 checkout parts.js。',
+    },
+  },
+  {
+    id: 'timeline',
+    name: '时效',
+    role: '器官',
+    chain: '链上',
+    judge: '机器',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/timeline.js · projectTimeline',
+    files: [
+      'src/modules/timeline.js',
+      'src/modules/timeparse.js',
+    ],
+    entry: 'projectTimeline / logEvent / saidAt / invalidateMemory（src/modules/timeline.js）；parseTimeRange / cnNum（src/modules/timeparse.js）',
+    exam: { file: 'test/g1-1-timeline.test.mjs', score: '38/38', note: '改口区间 / 非法操作不写 / 隐藏与撤销 / 说话时间不晚于入库，38 道' },
+    assert: '表：memory_timeline / memory_items；读：projectTimeline / logEvent / saidAt；回退：timeline-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'timeline-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-时效.md，打假里时效那条拿掉。timeline.js / timeparse.js 别删。别整文件 checkout parts.js。',
     },
   },
 ]

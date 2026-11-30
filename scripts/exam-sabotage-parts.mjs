@@ -482,6 +482,15 @@ const CASES = [
     importFrom: "'../src/modules/sangguan/deliberate.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '时效：非法操作也记上一笔（操作表失效）',
+    impl: 'src/modules/timeline.js',
+    exam: 'test/g1-1-timeline.test.mjs',
+    from: '  if (!aid || !memId || !OPSET.has(op)) return null',
+    to: '  if (!aid || !memId) return null',
+    importFrom: "'../src/modules/timeline.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0
