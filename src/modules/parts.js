@@ -839,6 +839,31 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-模型通道.md，打假里模型通道那条拿掉。四个文件别删，模型还得从这里过。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'extract',
+    name: '抽取管线',
+    role: '器官',
+    chain: '链上',
+    judge: '混合',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/pair_judge.js · judgePair',
+    files: [
+      'src/modules/entities.js',
+      'src/modules/gate.js',
+      'src/modules/extract_queue.js',
+      'src/modules/enrich.js',
+      'src/modules/pair_judge.js',
+    ],
+    entry: 'resolveEntity / extractEntityNames（src/modules/entities.js）；decideWrite / applyWrite（src/modules/gate.js）；enqueueExtraction / tickExtraction（src/modules/extract_queue.js）；parseCard / applyCard（src/modules/enrich.js）；judgePair / parseVerdict（src/modules/pair_judge.js）',
+    exam: { file: 'test/pair-judge.test.mjs', score: '65/65', note: '专名闸 / 四档 / 太短不送模型 / 同 key 交给模型 / 缓存 / 空回复再问一次，65 道' },
+    assert: '表：entities / extract_queue / memory_pair_judge；读：resolveEntity / applyWrite / enqueueExtraction / judgePair；回退：extract-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'extract-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-抽取管线.md，打假里抽取管线那条拿掉。五个文件别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */

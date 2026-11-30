@@ -455,6 +455,15 @@ const CASES = [
     importFrom: "'../src/modules/local_gateway.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '抽取管线：短句门槛放到 60（正常句也当太短）',
+    impl: 'src/modules/pair_judge.js',
+    exam: 'test/pair-judge.test.mjs',
+    from: '  if (String(old.text || \'\').trim().length < 6 || String(newer.text || \'\').trim().length < 6) {',
+    to: '  if (String(old.text || \'\').trim().length < 60 || String(newer.text || \'\').trim().length < 60) {',
+    importFrom: "'../src/modules/pair_judge.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0
