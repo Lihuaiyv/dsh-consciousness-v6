@@ -140,5 +140,6 @@ const T = Date.now()
   } finally { w.close() }
 }
 
-console.log(`\n${pass} passed, ${fail} failed`)
+console.log('\n通过 ' + pass + ' / ' + (pass + fail))
+console.log(pass + ' passed, ' + fail + ' failed')
 process.exit(fail ? 1 : 0)

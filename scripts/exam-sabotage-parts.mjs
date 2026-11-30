@@ -518,6 +518,15 @@ const CASES = [
     importFrom: "'../src/modules/recall_tool.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '心事匣：超长也收下（120 字门失效）',
+    impl: 'src/modules/heartnote.js',
+    exam: 'test/heart-note.test.mjs',
+    from: 'const NOTE_MAX_CHARS = 120',
+    to: 'const NOTE_MAX_CHARS = 10000',
+    importFrom: "'../src/modules/heartnote.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0

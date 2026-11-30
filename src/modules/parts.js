@@ -1047,6 +1047,25 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-检索工具.md，打假里检索工具那条拿掉。两个文件别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'heart',
+    name: '心事匣',
+    role: '器官',
+    chain: '链上',
+    judge: '机器',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/heartnote.js · writeHeartNote',
+    files: ['src/modules/heartnote.js'],
+    entry: 'writeHeartNote / heartNoteTick / heartNoteLines / heartNoteWakeTick（src/modules/heartnote.js）',
+    exam: { file: 'test/heart-note.test.mjs', score: '19/19', note: '写下能读到 / 冷却 / 超过 120 字拒绝 / 空话拒绝 / 叫醒默认关 / 同一拍只露一次，19 道' },
+    assert: '表：flags；读：writeHeartNote / heartNoteLines / heartNoteTick；回退：heart-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'heart-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-心事匣.md，打假里心事匣那条拿掉。heartnote.js 别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */
