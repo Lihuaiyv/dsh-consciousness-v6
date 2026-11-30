@@ -153,5 +153,6 @@ check('别处的向量口不动它', isLocalOllamaUrl('http://127.0.0.1:8080/v1'
 const ad = gatewayEmbedAdapter()
 check('向量适配器 embedOnly（不冒充聊天）', ad.embedOnly === true && typeof ad.embed === 'function')
 
-console.log(`\n${pass}/${pass + fail} 通过`)
+console.log('\n通过 ' + pass + ' / ' + (pass + fail))
+console.log(pass + '/' + (pass + fail) + ' 通过')
 if (fail) process.exitCode = 1

@@ -815,6 +815,30 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-判边.md，打假里判边那条拿掉。三份文件别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'gateway',
+    name: '模型通道',
+    role: '骨架',
+    chain: '链外',
+    judge: '机器',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/local_gateway.js · enqueue',
+    files: [
+      'src/modules/local_gateway.js',
+      'src/modules/queue_policy.js',
+      'src/modules/local_llm.js',
+      'src/modules/host_llm.js',
+    ],
+    entry: 'enqueue / gatewayChat / gatewayEmbed（src/modules/local_gateway.js）；blockOf（src/modules/queue_policy.js）；localComplete（src/modules/local_llm.js）；scheduleHostTask / hostComplete（src/modules/host_llm.js）',
+    exam: { file: 'test/local-gateway.test.mjs', score: '25/25', note: '并发写死 1 / 参数冻结 / 嵌套不占自己的槽 / 排太久失败 / 向量口认本机，25 道' },
+    assert: '表：无；读：enqueue / gatewayChat / scheduleHostTask；回退：gateway-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'gateway-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-模型通道.md，打假里模型通道那条拿掉。四个文件别删，模型还得从这里过。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */

@@ -446,6 +446,15 @@ const CASES = [
     importFrom: "'../src/modules/event_causal.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '模型通道：并发写成 2（单槽失效）',
+    impl: 'src/modules/local_gateway.js',
+    exam: 'test/local-gateway.test.mjs',
+    from: '  concurrency: 1,',
+    to: '  concurrency: 2,',
+    importFrom: "'../src/modules/local_gateway.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0
