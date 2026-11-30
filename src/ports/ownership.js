@@ -57,6 +57,7 @@ export const WRITES = Object.freeze({
   search: [],
   lastline: [],
   phrase: [],
+  residue: [],
   // 听见 / 出声只搬字节；语音基线记一张一人一行的小表（只存滚动平均，不存音频）。
   voice: ['voice_baseline'],
   // 收信认件 / 画板不写库。微信收信写聊天账本；水位走共享 flags，不在这里声明。
@@ -221,6 +222,11 @@ export const OWNERSHIP = {
     // 语感句：生成能进提示的那一句。禁词、长短、不重样。只追加 events。
     files: ['modules/speech_words.js'],
     tables: ['events'],
+  },
+  residue: {
+    // 关系余量：偏离自己的表达基准才记一条。默认不结算三轴。只追加 events。
+    files: ['modules/self_residue.js'],
+    tables: ['events', 'chat_turns', 'memory_items'],
   },
   algo: {
     files: [

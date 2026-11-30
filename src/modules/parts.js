@@ -1104,6 +1104,25 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-语感句.md，打假里语感句那条拿掉。speech_words.js 别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'residue',
+    name: '关系余量',
+    role: '器官',
+    chain: '链上',
+    judge: '机器',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/self_residue.js · residueDirFor',
+    files: ['src/modules/self_residue.js'],
+    entry: 'residueDirFor / recordSelfResidue / residueCandidate / settleSelfResidue（src/modules/self_residue.js）',
+    exam: { file: 'test/self-residue.test.mjs', score: '35/35', note: '偏冷偏软够大才记 / 差不多不记 / 默认不结算 / 单次有上限 / 同日只结算一次，35 道' },
+    assert: '表：events；读：residueDirFor / recordSelfResidue / settleSelfResidue；回退：residue-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'residue-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-关系余量.md，打假里关系余量那条拿掉。self_residue.js 别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */

@@ -545,6 +545,15 @@ const CASES = [
     importFrom: "'../src/modules/speech_words.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '关系余量：差一点也记成偏冷（门槛失效）',
+    impl: 'src/modules/self_residue.js',
+    exam: 'test/self-residue.test.mjs',
+    from: '  if (delta <= -0.45) return \'cold\'',
+    to: '  if (delta <= 0.45) return \'cold\'',
+    importFrom: "'../src/modules/self_residue.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0
