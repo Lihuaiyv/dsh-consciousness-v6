@@ -1123,6 +1123,25 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-关系余量.md，打假里关系余量那条拿掉。self_residue.js 别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'emevent',
+    name: '情绪事件',
+    role: '器官',
+    chain: '链上',
+    judge: '机器',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/emotion_event.js · shouldSurfaceEmotion',
+    files: ['src/modules/emotion_event.js'],
+    entry: 'openEmotion / phaseOf / shouldSurfaceEmotion / surfaceCounts / settleEmotion（src/modules/emotion_event.js）',
+    exam: { file: 'test/emotion-event.test.mjs', score: '28/28', note: '读得到还没结束的那件事 / 四条都过才冒 / 不够强不冒 / 一天三次 / 开关关掉不冒 / 判断不改情绪，28 道' },
+    assert: '表：affect_episodes / affect_state；读：openEmotion / shouldSurfaceEmotion / surfaceCounts；回退：emevent-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'emevent-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-情绪事件.md，打假里情绪事件那条拿掉。emotion_event.js 别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */

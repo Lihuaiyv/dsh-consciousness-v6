@@ -554,6 +554,15 @@ const CASES = [
     importFrom: "'../src/modules/self_residue.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '情绪事件：开关关掉仍冒（总闸失效）',
+    impl: 'src/modules/emotion_event.js',
+    exam: 'test/emotion-event.test.mjs',
+    from: '  if (p.enabled === false) return false',
+    to: '  if (false) return false',
+    importFrom: "'../src/modules/emotion_event.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0
