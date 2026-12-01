@@ -1243,6 +1243,25 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-记忆模糊.md，打假里记忆模糊那条拿掉。memory_fade.js 别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'feltsnap',
+    name: '感受快照',
+    role: '器官',
+    chain: '链上',
+    judge: '机器',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/felt_snapshot.js · feltSnapshot',
+    files: ['src/modules/felt_snapshot.js'],
+    entry: 'feltSnapshot（src/modules/felt_snapshot.js）',
+    exam: { file: 'test/felt-snapshot.test.mjs', score: '46/46', note: '两秒内同标签才配原话 / 配不上只给数 / 超过 12 小时不给 / 只读 / 别的人拿不到，46 道' },
+    assert: '表：无；读：feltSnapshot；回退：feltsnap-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'feltsnap-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-感受快照.md，打假里感受快照那条拿掉。felt_snapshot.js 别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */

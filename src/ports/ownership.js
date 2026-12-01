@@ -61,6 +61,7 @@ export const WRITES = Object.freeze({
   conv: ['conversations'],
   claim: ['memory_claims'],
   fade: [],
+  feltsnap: [],
   // 听见 / 出声只搬字节；语音基线记一张一人一行的小表（只存滚动平均，不存音频）。
   voice: ['voice_baseline'],
   // 收信认件 / 画板不写库。微信收信写聊天账本；水位走共享 flags，不在这里声明。
@@ -245,6 +246,11 @@ export const OWNERSHIP = {
     // 记忆模糊：读的时候只删不改。不写库。年龄只认创建时间。
     files: ['modules/memory_fade.js'],
     tables: [],
+  },
+  feltsnap: {
+    // 感受快照：上一句配上当时的读数。只读，不写库。
+    files: ['modules/felt_snapshot.js'],
+    tables: ['affect_events', 'affect_samples', 'chat_turns'],
   },
   algo: {
     files: [

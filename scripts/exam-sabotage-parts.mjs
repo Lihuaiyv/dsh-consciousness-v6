@@ -608,6 +608,15 @@ const CASES = [
     importFrom: "'../src/modules/memory_fade.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '感受快照：两秒内也不配原话（配对窗失效）',
+    impl: 'src/modules/felt_snapshot.js',
+    exam: 'test/felt-snapshot.test.mjs',
+    from: 'const PAIR_MS = 2000',
+    to: 'const PAIR_MS = 0',
+    importFrom: "'../src/modules/felt_snapshot.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0
