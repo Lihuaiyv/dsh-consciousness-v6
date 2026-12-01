@@ -1262,6 +1262,25 @@ export const PARTS = [
       note: '回退 = 从零件册删掉本行，删 零件-感受快照.md，打假里感受快照那条拿掉。felt_snapshot.js 别删。别整文件 checkout parts.js。',
     },
   },
+  {
+    id: 'ogate',
+    name: '客人闸',
+    role: '器官',
+    chain: '链上',
+    judge: '机器',
+    status: '可换',
+    version: 'v0.1.0',
+    owner: 'src/modules/owner_gate.js · guestVerdict',
+    files: ['src/modules/owner_gate.js'],
+    entry: 'guestVerdict / verdictFor / makeOwnerGuard（src/modules/owner_gate.js）',
+    exam: { file: 'test/owner-gate.test.mjs', score: '39/39', note: '网页算主人 / 主人私聊放行 / 陌生人拒 / 群聊拒 / 没配主人号拒 / 总开关关掉才放行，39 道' },
+    assert: '表：无；读：guestVerdict / verdictFor / makeOwnerGuard；回退：ogate-before-part',
+    swaps: [],
+    rollback: {
+      pointer: 'ogate-before-part',
+      note: '回退 = 从零件册删掉本行，删 零件-客人闸.md，打假里客人闸那条拿掉。owner_gate.js 别删。别整文件 checkout parts.js。',
+    },
+  },
 ]
 
 /** 零件盒（GET /v1/parts）和以后的界桩都读这里：按登记顺序，返回副本，外面改不动册子 */

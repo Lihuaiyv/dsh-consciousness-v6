@@ -23,7 +23,8 @@ const db = openDb(path.join(dir, 'app.db'))
 let pass = 0
 let fail = 0
 function check(name, ok, extra) {
-  if (ok) { pass++; console.log('  ✓ ' + name) } else { fail++; console.log('  ✗ ' + name, extra === undefined ? '' : JSON.stringify(extra)) }
+  if (ok) { pass++; console.log('  ✓ ' + name) }
+  else { fail++; console.log('FAIL ' + name + (extra === undefined ? '' : ' ' + JSON.stringify(extra))) }
 }
 
 function newAgent(tag) {
@@ -161,5 +162,6 @@ const GROUP_SID = qqSessionPrefix('g:' + GROUP) + '-ghi789'
   check('没注入 gateSearch（老宿主/单测）：行为不变，不崩', v2.refused === undefined)
 }
 
-console.log('\n' + pass + '/' + (pass + fail) + ' passed')
+console.log('\n通过 ' + pass + ' / ' + (pass + fail))
+console.log(pass + '/' + (pass + fail) + ' passed')
 if (fail) process.exit(1)

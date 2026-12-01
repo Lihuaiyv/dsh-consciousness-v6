@@ -617,6 +617,15 @@ const CASES = [
     importFrom: "'../src/modules/felt_snapshot.js'",
     importTo: "'{MUTANT}'",
   },
+  {
+    name: '客人闸：群聊也放行（群聊门失效）',
+    impl: 'src/modules/owner_gate.js',
+    exam: 'test/owner-gate.test.mjs',
+    from: "  if (who.kind === 'g') return { ok: false, guest: true, kind: 'group', reason: REASON_GROUP, who }",
+    to: "  if (false) return { ok: false, guest: true, kind: 'group', reason: REASON_GROUP, who }",
+    importFrom: "'../src/modules/owner_gate.js'",
+    importTo: "'{MUTANT}'",
+  },
 ]
 
 let pass = 0
