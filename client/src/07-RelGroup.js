@@ -420,7 +420,17 @@
     // 缁堟€佸懡棰樺彧杩涢摼娴忚涓庡彶锛屼笉涓婁富鍖?''
               const SG_TERMINAL_OF = (s) => ['superseded', 'falsified', 'sublated', 'demoted', 'withdrawn'].includes(s)
     const sgRank = (a, b) => (b.e - a.e) || (b.pi - a.pi) || String(b.id).localeCompare(String(a.id))
-    const sgDay = (iso) => String(iso || '').slice(0, 10)
+    const sgDay = (iso) => {
+      const s = String(iso || '')
+      if (!s) return ''
+      const t = Date.parse(s)
+      if (!Number.isFinite(t)) return s.slice(0, 10)
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+      }).formatToParts(new Date(t))
+      const g = (type) => parts.find((p) => p.type === type)?.value || ''
+      return g('year') + '-' + g('month') + '-' + g('day')
+    }
 
     function SgClaim({ c, tech, onOpen, onWithdraw, big }) {
       const st = SG_STATUS[c.status] || ''

@@ -351,6 +351,21 @@ const rowsOf = (db, tid) => db.prepare('SELECT id, core, under_id FROM frame_sha
   check('并发两轮：各落各的', rowsOf(db, 'ta1').length === 2 && rowsOf(db, 'tb1').length === 2, { a: rowsOf(db, 'ta1'), b: rowsOf(db, 'tb1') })
 }
 
+// 父句只能是前面的句子。指到后面的，不算接上。
+{
+  const db = newDb(); ensureTable(db)
+  await runChain(FRAME_WRITE_CHAIN, ctxOf(db, {
+    reply: '第一句。第二句。第三句。', turnId: 'tforward',
+    runner: mockRunner([], {
+      'frame:write-assign': () => JSON.stringify({ assign: { 1: 'A', 2: 'A', 3: 'B' } }),
+      'frame:write-links': () => JSON.stringify({ links: { 2: 3, 3: 9 } }),
+    }),
+  }))
+  const rows = db.prepare("SELECT plan FROM frame_shadow WHERE turn_id='tforward' ORDER BY id").all()
+  const pb = JSON.parse(rows[1].plan)
+  check('往后指或指到范围外的父句不算接上', pb.indeg === 0 && pb.orphan === true, pb)
+}
+
 console.log(`\n通过 ${pass} / ${pass + fail}`)
 if (fail) process.exit(1)
 

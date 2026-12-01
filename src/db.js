@@ -687,6 +687,18 @@ export function now() {
   return new Date().toISOString()
 }
 
+/** 钟点 HH:MM，固定北京时间。不要用 ISO 字符串 slice(11,16)，那是 UTC，会早 8 小时。 */
+export function clockHm(d = new Date()) {
+  const x = d instanceof Date ? d : new Date(d)
+  if (!Number.isFinite(x.getTime())) return ''
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(x)
+  const g = (type) => parts.find((p) => p.type === type)?.value || ''
+  return g('hour') + ':' + g('minute')
+}
+
 /** 本地日历日 YYYY-MM-DD（不要用 toISOString().slice(0,10)，那是 UTC，跨零点会错一天）。 */
 export function localDay(d = new Date()) {
   const x = d instanceof Date ? d : new Date(d)

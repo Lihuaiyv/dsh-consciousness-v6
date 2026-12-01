@@ -11,7 +11,7 @@
  */
 import { makeWorld } from './eval-persona/setup.mjs'
 import { decideSpeak, proactiveTriggerOf, setProactivePrefs, budgetGet, proactiveSpend, addProactiveSpend } from '../src/features.js'
-import { now } from '../src/db.js'
+import { now, localDay } from '../src/db.js'
 
 let pass = 0
 let fail = 0
@@ -41,7 +41,7 @@ function withDeficit(w) {
 /** 今天已经主动说过一句 */
 function saidToday(w, { text = '早上说的那句', dim = 'R' } = {}) {
   w.db.prepare('INSERT INTO proactive(id,agent_id,text,reason,dim,state,created_at,delivered_at) VALUES(?,?,?,?,?,?,?,?)')
-    .run('prc_' + rnd(), w.aid, text, 'x', dim, 'sent', at(-3600000), at(-3600000))
+    .run('prc_' + rnd(), w.aid, text, 'x', dim, 'sent', now(), now())
 }
 function setTemper(w, label, intensity) {
   w.db.prepare('UPDATE affect_state SET primary_label=?, intensity=? WHERE agent_id=?').run(label, intensity, w.aid)
@@ -49,7 +49,7 @@ function setTemper(w, label, intensity) {
 /** 直接设「今天已经用掉的额度」：凑数那句算 2、有真事的算 1 */
 function setSpend(w, n) {
   w.db.prepare('INSERT OR REPLACE INTO flags(key,value) VALUES(?,?)')
-    .run('proactive.spend:' + w.aid, JSON.stringify({ day: now().slice(0, 10), n }))
+    .run('proactive.spend:' + w.aid, JSON.stringify({ day: localDay(), n }))
 }
 const reasonOf = (d) => (d && d.reason) || '(none)'
 

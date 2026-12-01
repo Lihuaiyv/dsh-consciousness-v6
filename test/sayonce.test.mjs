@@ -54,6 +54,13 @@ try {
   const metaRow = db.prepare("SELECT payload FROM events WHERE agent_id=? AND type='say.once' AND payload LIKE '%trend.meta%' ORDER BY created_at DESC LIMIT 1").get(aid)
   const metaPayload = JSON.parse((metaRow || {}).payload || '{}')
   check('meta 跟着落库（key 和 delta 都在）', metaPayload.key === 'trend.meta' && metaPayload.delta === -0.12, metaPayload)
+
+  // 本地凌晨 1 点和当天下午是同一天。UTC 日界会把它们拆成两天。
+  const oneAm = new Date(2026, 10, 30, 1, 0, 0)
+  const afternoon = new Date(2026, 10, 30, 15, 0, 0)
+  check('凌晨和下午是同一个本地日', canSayOnce(db, aid, 'local-day', { at: oneAm.getTime() }) === true)
+  check('同一本地日的下午不再说', canSayOnce(db, aid, 'local-day', { at: afternoon.getTime() }) === false)
+  check('记下的日期是本地日', saidToday(db, aid, 'local-day', afternoon.getTime()) === true)
 } finally {
   w.close && w.close()
 }

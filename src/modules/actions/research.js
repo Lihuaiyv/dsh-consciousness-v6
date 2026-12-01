@@ -13,7 +13,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { home } from '../../paths.js'
+import { dataDir } from '../../paths.js'
 import { assertResearchWeb, fetchPage, searchPages } from '../../host/web.js'
 import { now } from '../../db.js'
 import { nid } from '../../kernel.js'
@@ -31,7 +31,7 @@ const ASPECTS = ['现状', '原理', '数据', '案例', '风险', '最新进展
 const REFINE = ['最新', '报告 数据', '失败 教训', '教程 步骤', '对比 评测', '政策 监管', '案例 复盘', '专家 观点']
 
 function researchDir() {
-  return path.join(home(), 'consciousness', 'research')
+  return path.join(dataDir(), 'research')
 }
 
 function withTimeout(promise, ms, label) {

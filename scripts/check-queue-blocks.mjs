@@ -12,6 +12,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { BLOCK, blockOf, blockOfTask } from '../src/modules/queue_policy.js'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SRC = path.join(repoRoot, 'src')
@@ -75,4 +76,27 @@ if (problems.length) {
   process.exit(1)
 }
 console.log('排队分块门禁通过：' + scanned + ' 个调用点都声明了块')
+
+const expectBlock = [
+  ['causal:judge', BLOCK.night],
+  ['causal:local', BLOCK.night],
+  ['causal:main', BLOCK.night],
+  ['split:work', BLOCK.night],
+  ['chat:hi', BLOCK.chat],
+  ['exp:run', BLOCK.exp],
+]
+let badBlock = 0
+for (const [label, want] of expectBlock) {
+  const got = blockOf(label)
+  const gotTask = blockOfTask(label, '')
+  if (got !== want || gotTask !== want) {
+    console.error('归块不对 ' + label + ' blockOf=' + got + ' blockOfTask=' + gotTask + ' 期望 ' + want)
+    badBlock++
+  }
+}
+if (badBlock) {
+  console.error('归块 ' + badBlock + ' 处不对')
+  process.exit(1)
+}
+console.log('归块抽查 ' + expectBlock.length + ' 条，和块号一致')
 console.log('通过 1 / 1')

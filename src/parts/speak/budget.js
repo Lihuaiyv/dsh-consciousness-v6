@@ -4,11 +4,11 @@
  * 一句有真事的开口算 1，纯凑数算 2；存在 flags 的 `proactive.spend:<aid>`，跨天自动归零。
  * flags 表是共享基础设施，但这两个键属于开口，只有这个文件写；锁走 kernel。
  */
-import { now } from '../../db.js'
+import { localDay } from '../../db.js'
 import { getFlag, setFlag } from '../../kernel.js'
 
 export function proactiveSpend(db, aid) {
-  const today = now().slice(0, 10)
+  const today = localDay()
   try {
     const raw = getFlag(db, 'proactive.spend:' + aid)
     if (!raw) return { day: today, n: 0 }
@@ -18,7 +18,7 @@ export function proactiveSpend(db, aid) {
 }
 
 export function addProactiveSpend(db, aid, amount = 1) {
-  const today = now().slice(0, 10)
+  const today = localDay()
   const cur = proactiveSpend(db, aid)
   const n = (cur.day === today ? cur.n : 0) + Math.max(0, Number(amount) || 0)
   setFlag(db, 'proactive.spend:' + aid, JSON.stringify({ day: today, n }))

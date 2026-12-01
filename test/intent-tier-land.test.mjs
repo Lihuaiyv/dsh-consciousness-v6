@@ -60,10 +60,31 @@ test('倒回（心理掉回物理）拒', () => {
 test('同档超过三层拒', () => {
   const db = mk()
   assert.throws(() => landPathCore(db, 'a', {
-    segs: [near('写文档'), near('写完能看懂'), near('看懂能接着写'), near('接着写能改'), near('能作为我自己继续存在', 'root')],
-    tiers: ['ethical', 'physical', 'physical', 'physical', 'physical'],
+    segs: [near('写文档这一步'), near('写完能看懂'), near('看懂能接着写'), near('接着写能改')],
+    tiers: ['physical', 'physical', 'physical', 'physical'],
     hang: true,
-  }), /tier-stack|tier-jump/)
+  }), /tier-stack/)
+})
+
+test('同档正好三层放行', () => {
+  const db = mk()
+  const out = landPathCore(db, 'a', {
+    segs: [near('写文档这一步'), near('写完能看懂'), near('看懂能接着写')],
+    tiers: ['physical', 'physical', 'physical'],
+    hang: true,
+  })
+  assert.equal(out.ok, true)
+})
+
+test('中间没判出来，不拿两边隔空判成跳档', () => {
+  const db = mk()
+  const out = landPathCore(db, 'a', {
+    segs: [near('上午把文档写完'), near('中间这层没判出来'), near('能作为我自己继续存在', 'root')],
+    tiers: ['ethical', 'unknown', 'physical'],
+    hang: true,
+  })
+  assert.equal(out.ok, true)
+  assert.equal(out.created, 3)
 })
 
 test('参数能改同档上限', () => {

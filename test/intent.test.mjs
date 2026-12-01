@@ -339,6 +339,35 @@ assert(c13.ok && c13.hangKind === 'hooked', '收口真挂上了：' + JSON.strin
 const e13 = db.prepare(`SELECT parent_id FROM intent_edge WHERE child_id=? AND kind='main'`).get(c13.lineId)
 assert(!!e13 && e13.parent_id === top.id, '挂到写版记下的那条旧线')
 
+// ---- 收口回读草稿要把 why 带上（climb=on 否则会误判 why-required）----
+rememberMotivationTurn('awhy', { turnId: 'tw1', text: '验自答别丢', step: 0, sessionId: 'sw' })
+const wWhy = submitPlan(db, 'awhy', {
+  sessionId: 'sw',
+  motive: '验自答从草稿收回来', source: 'user',
+  items: [{ id: 'wy1', text: '交一版带自答的路径', done: false }],
+  landMode: 'close',
+  climbMode: 'off',
+  buckets: ['int_b1', null, 'int_b3'],
+  path: [
+    { text: '把这一层先写实', pick: 'child', why: '做成了就能接着问' },
+    { text: '中间那层也要在', pick: 'child', why: '这一层让下一层站得住' },
+    { text: '顶上这层还不是终', pick: 'new', why: '再往上才碰到存在' },
+  ],
+})
+assert(wWhy.ok && !wWhy.lineId, 'close 模式写版只存草稿：' + JSON.stringify({ ok: wWhy.ok, lineId: wWhy.lineId, reason: wWhy.reason }))
+const cWhy = submitPlan(db, 'awhy', {
+  sessionId: 'sw',
+  motive: '同前', source: 'user',
+  items: [{ id: 'wy1', text: '交一版带自答的路径', done: true, talk: true }],
+  note: '收口',
+  close: true,
+  landMode: 'close',
+  climbMode: 'on',
+})
+assert(cWhy.ok && !!cWhy.lineId, '收口从草稿收回自答：' + JSON.stringify({ ok: cWhy.ok, lineId: cWhy.lineId, reason: cWhy.reason }))
+const keptBucket = db.prepare("SELECT bucket_id FROM intent WHERE agent_id='awhy' AND text='把这一层先写实'").get()
+assert(keptBucket && keptBucket.bucket_id === 'int_b1', '收口没再带桶号，草稿里的桶还在：' + JSON.stringify(keptBucket))
+
 console.log('通过 ' + pass + ' / ' + (pass + fail))
 process.exit(fail ? 1 : 0)
 

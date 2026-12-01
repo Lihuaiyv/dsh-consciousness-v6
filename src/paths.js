@@ -7,7 +7,7 @@
  *
  * 三个口子：
  *   home()       DSH 的家目录（DSH_HOME 优先，其次当前用户 ~/.dsh）
- *   dbPath()     线上库（DSH_DB 优先，其次 home()/consciousness/app.db）
+ *   dbPath()     线上库（DSH_DB 优先，其次 runtime/consciousness/app.db，还没有才回 home()/consciousness/app.db）
  *   repoRoot()   本仓库根目录（按这个文件自己的位置算，跟搬去哪无关）
  *   picturesDir() / stickersDir()  用户图片与贴纸目录（贴纸可用 PAINT_REF_DIR 覆盖）
  */

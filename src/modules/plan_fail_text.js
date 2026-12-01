@@ -53,8 +53,25 @@ const PLAN_FAIL_TEXT = {
   'carry-not-alone': 'carry 那段只能单独写',
   'carry-id-required': 'carry 要带 carryId',
   'carry-target-missing': '要接的线不存在',
+  'root-has-parent': '这句上面还有一层，不能当终点',
+  'tier-jump': '中间缺了一档：把中间那层写出来再交',
+  'tier-stack': '同一档叠太厚：这一档先收，往上再问一层',
+  'tier-backward': '档位倒回去了：往上只能同档或高一档',
   'no-turn': '这一轮还没开号（内部问题）：等下一轮再交',
   'no_db': '库没开（内部问题）：先别重试',
+  // 2026-11-30 22:4x 主人：「每个门都写清标签、进入条件和怎么过」。
+  // 下面这些是真机上撞到过、但表里一直没有的——撞上时模型只看到一小截原文。
+  'chain-disconnected': '收口版要挂在一条链上：这版既没接旧线，也没落新线——用 line 接一条旧线，或答不出时 line 写「new: 一句话」+ rel「都不像」落一条未定的线',
+  'chain-missing': '这一轮还没有可挂的链：先交一版带 path 的（两段以上），收口才挂得上',
+  'path-too-many-segs': '路径最多六段：合并中间两层再交',
+  'judge-rework': '判官点名的这几层要真改写：原文再交会被拒——改完再交，别只换措辞',
+  'judge-flat-rework': '上一版整条路径被判「没升级或写成做法」：改完再交，别原样重交',
+  'upwalk-rework': '被点名的那层接不住下一跳：改写时先问「这层做成了，紧跟着会发生什么新事」',
+  'tier-jump': '路径跨了两档：把中间那一档补一层再交（物理→心理→伦理，一次只走一档）',
+  'repeat-wall': '同一理由已连退三次且这版没变：真改路径，或先用 pathSkip 把这一轮收掉，或换台面重开',
+  'path-error': '路径格式不对：每段给 text + pick，why 至少六个字，pick 只用 same/child/parent/new/carry/root',
+  'line-error': 'line 写法不对：要么 line 填旧线 id，要么 line 写「new: 一句话」且带 rel',
+  'would-block': '这一轮还没交计划就被拦：先 plan_note 交一版，再动别的',
 }
 
 /** 英文码 → 一句中文下一步。已经是中文整句的（判官 / defer 详情）原样透传。 */

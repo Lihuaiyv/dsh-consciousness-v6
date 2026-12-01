@@ -264,6 +264,9 @@ export function verifyPath(path, { db = null, aid = null, climb = 'off', unlocke
       text: String((s && s.text) || '').trim(),
       pick: String((s && (s.pick || s.rel)) || '').trim().toLowerCase(),
       carryId: String((s && (s.carryId || s.carry_id || s.carry)) || '').trim(),
+      // 2026-11-30：桶号也要活着进落树——原来这层 map 只留 text/pick/carry/why，
+      // 收口分支交给 touchPath 的 buckets 会被抹掉，于是 intent.bucket_id 一直是 0。
+      bucketId: String((s && (s.bucketId || s.bucket_id)) || '').trim(),
       // 2026-11-29：每层要带一句「这一层回答了什么」——逐层自答，写歪当场停在那一层。
       why: String((s && (s.why || s.answered)) || '').trim(),
     }))
@@ -399,6 +402,18 @@ export function hangChain(db, aid, { leafId, parentId = null } = {}) {
   if (!p || p.status === 'removed') return { ok: false, reason: 'parent-not-found' }
   if (String(parentId) === String(topId)) return { ok: false, reason: 'cycle' }
   if (isAncestor(db, parentId, topId)) return { ok: false, reason: 'cycle' }
+  // 2026-12-01：往上挂父时查一眼层——父不能比链顶低（不许倒回），也不能跨两档。
+  // 以前这里只查成环，挂谁都行，所以真库里跨档边 0 条、全挤在同层。
+  try {
+    const topNode = getIntent(db, aid, topId)
+    const tt = String((topNode && topNode.tier) || '')
+    const pt = String(p.tier || '')
+    if (tt && pt && tierRank(tt) && tierRank(pt)) {
+      const dd = tierDistance(tt, pt)
+      if (dd != null && dd > 1) return { ok: false, reason: 'tier-jump' }
+      if (tierRank(pt) < tierRank(tt)) return { ok: false, reason: 'tier-backward' }
+    }
+  } catch { /* 读不到层就不拦 */ }
   setMainEdge(db, topId, parentId, now())
   return { ok: true, kind: 'hooked', topId, leafId: String(leafId), parentId: String(parentId) }
 }
@@ -436,7 +451,8 @@ export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null,
     let sameRun = 0
     for (let i = 0; i < topDown.length; i++) {
       const t = String(tiers[i] || '')
-      if (!t || t === 'unknown') continue
+      // 没判出来就断开：别拿两边已知档隔空比，把中间那层没判的链误判成跳档。
+      if (!t || t === 'unknown') { prev = null; sameRun = 0; continue }
       if (prev) {
         const d = tierDistance(prev, t)
         const p = tierRank(prev)
@@ -445,7 +461,8 @@ export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null,
         if (p && c && c > p) throw new Error('tier-backward')
         if (d === 0) {
           sameRun++
-          if (sameRun > maxPer) throw new Error('tier-stack')
+          // maxPer 是同档最多几层。第 maxPer 条同档边 = 第 maxPer+1 层，要拒。
+          if (sameRun >= maxPer) throw new Error('tier-stack')
         } else {
           sameRun = 0
         }
@@ -505,9 +522,9 @@ export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null,
         // 同轮已落过的节点不再涨 hits：这一轮改版重交，不该算「又接上一次」（幂等第 3 条）
         const sameTurn = row.source_turn_id && turnId && String(row.source_turn_id) === String(turnId)
         if (sameTurn) {
-          db.prepare(`UPDATE ${INTENT_TABLE} SET last_at=?, status='active' WHERE agent_id=? AND id=?`).run(stamp, aid, id)
+          db.prepare(`UPDATE ${INTENT_TABLE} SET last_at=?, status='active', bucket_id=COALESCE(bucket_id, ?) WHERE agent_id=? AND id=?`).run(stamp, (seg && seg.bucketId) ? String(seg.bucketId) : null, aid, id)
         } else {
-          db.prepare(`UPDATE ${INTENT_TABLE} SET last_at=?, hits=COALESCE(hits,0)+1, status='active' WHERE agent_id=? AND id=?`).run(stamp, aid, id)
+          db.prepare(`UPDATE ${INTENT_TABLE} SET last_at=?, hits=COALESCE(hits,0)+1, status='active', tier=COALESCE(tier, ?), bucket_id=COALESCE(bucket_id, ?) WHERE agent_id=? AND id=?`).run(stamp, ((Array.isArray(tiers) && tiers.length === topDown.length && tiers[i]) ? String(tiers[i]) : null), (seg && seg.bucketId) ? String(seg.bucketId) : null, aid, id)
         }
       } else {
         // 2026-11-30：按设计补双阈值——block(0.45) 宽进挑候选，accept(0.85) 才真合；
@@ -521,6 +538,23 @@ export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null,
           const accept = mergeNumOf(db, aid, 'intent.merge.accept', 0.85)
           const cands = findMergeCandidates(db, aid, parentGuess, seg.text, { threshold: block, topK: 3 })
           const hit = cands.find((c) => c.score >= accept) || null
+          // 2026-11-30：同文字面兜底——模型判还没接（见上），完全同一句先直接合，
+          // 别让同一句话在树里长第二根柱子；同义不同字仍留给模型/夜里判。
+          if (!hit) {
+            const norm = (t) => String(t || '').replace(/\s+/g, '')
+            const same = cands.find((c) => norm(c.text) === norm(seg.text)) || null
+            if (same) {
+              merged = same
+              try {
+                db.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(
+                  'evt_m' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                  String(aid), 'intent.merge',
+                  JSON.stringify({ mode: mergedMode, parentId: parentGuess, keptId: same.id, keptText: same.text, incoming: seg.text, score: same.score, accept, literal: true }),
+                  stamp,
+                )
+              } catch { /* 记账失败不影响落树 */ }
+            }
+          }
           if (hit) {
             merged = hit
             try {
@@ -546,7 +580,7 @@ export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null,
         if (merged && mergedMode === 'on') {
           id = merged.id
           reused++
-          db.prepare(`UPDATE ${INTENT_TABLE} SET last_at=?, status='active' WHERE agent_id=? AND id=?`).run(stamp, aid, id)
+          db.prepare(`UPDATE ${INTENT_TABLE} SET last_at=?, status='active', tier=COALESCE(tier, ?) WHERE agent_id=? AND id=?`).run(stamp, ((Array.isArray(tiers) && tiers.length === topDown.length && tiers[i]) ? String(tiers[i]) : null), aid, id)
           // 2026-11-29：库里原本那根重复的柱子也要并进来——它下面的子重挂到留下的这根下面。
           try {
             const fold = mergeSiblingsInto(db, aid, parentGuess, id, seg.text, { at: stamp })
@@ -561,12 +595,21 @@ export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null,
           } catch { /* 并兄弟失败不影响这次落树 */ }
         } else {
         id = nid('int_')
-        db.prepare(`INSERT INTO ${INTENT_TABLE}(id,agent_id,text,source_turn_id,source_item_id,anchor,first_at,last_at,hits,status,created_at)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(
+        // 2026-11-30：档要跟着节点一起落库——原来只拿 tiers 做校验，INSERT 不带 tier，
+        // 于是 intent.tier 永远空（真库 0/89），判桶也没法按同档挑代表。
+        const segTier = (Array.isArray(tiers) && tiers.length === topDown.length && tiers[i]) ? String(tiers[i]) : null
+        db.prepare(`INSERT INTO ${INTENT_TABLE}(id,agent_id,text,source_turn_id,source_item_id,anchor,first_at,last_at,hits,status,created_at,tier)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(
           id, aid, seg.text, turnId ? String(turnId) : null, itemId ? String(itemId) : null,
           (seg.pick === 'root' || isAnchorTop) ? 'root' : (isLeaf ? 'work' : 'self'), stamp, stamp, 1, 'active', stamp,
+          segTier,
         )
         created++
+        // 2026-11-30：分桶接进落树——调用方判好「这句属于哪个桶」就写进来，
+        // 后面同桶的句子才知道该复用还是新建。
+        if (seg && seg.bucketId) {
+          try { db.prepare(`UPDATE ${INTENT_TABLE} SET bucket_id=? WHERE agent_id=? AND id=?`).run(String(seg.bucketId), aid, id) } catch { /* 老库没这列 */ }
+        }
         }
       }
     }
@@ -618,12 +661,12 @@ export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null,
  * 这是壳：校验 + 自己一笔事务，然后交给 landPathCore（hang=true，保持旧行为）。
  * submitPlan 不调它，只调核——壳里的 BEGIN 套进外层事务会炸。
  */
-export function touchPath(db, aid, { path = [], turnId = null, itemId = null, climb = 'off', unlocked = true } = {}) {
+export function touchPath(db, aid, { path = [], turnId = null, itemId = null, climb = 'off', unlocked = true, tiers = null } = {}) {
   const v = verifyPath(path, { db, aid, climb, unlocked })
   if (!v.ok) return v
   try {
     db.exec('BEGIN IMMEDIATE')
-    const out = landPathCore(db, aid, { segs: v.segs, turnId, itemId, hang: true })
+    const out = landPathCore(db, aid, { segs: v.segs, turnId, itemId, hang: true, tiers })
     db.exec('COMMIT')
     return { ok: true, lineId: out.leafId, created: out.created, segments: out.ids.length }
   } catch (e) {
@@ -1433,6 +1476,8 @@ function renderTreeSvg(tree){
   }
   for(var i=0;i<tree.length;i++){ place(tree[i],0); cursor+=26 }
   var width=Math.max(760,cursor)
+  var rootPlaced=null
+  placed.forEach(function(p){ if(!rootPlaced && p.n.anchor==='root') rootPlaced=p })
   var depthMax=0
   placed.forEach(function(p){ if(p.y/ROW>depthMax) depthMax=p.y/ROW })
   var height=(depthMax+1)*ROW+48
@@ -1450,14 +1495,17 @@ function renderTreeSvg(tree){
     var n=p.n, dormant=n.status==='dormant', isRoot=n.anchor==='root'
     var t=esc(String(n.text||''))
     if(t.length>18) t=t.slice(0,17)+'…'
+    // 2026-12-01：折叠后没显示出来的子数，标在徽标里，点节点能展开。
+    var hidden = Math.max(0, (Number(n._kids)||0) - (n.children||[]).length)
     var stroke=dormant?'#3a4152':(isRoot?'#8a6a2a':'#2f6f52')
     var fill=dormant?'#181b23':(isRoot?'#221c10':'#1a1f29')
     var badge=isRoot?'终极':(n.anchor==='self'?'跨会话':'跟活走')
-    nodes+='<g><rect x="'+(p.x-NW/2)+'" y="'+p.y+'" width="'+NW+'" height="'+NH+'" rx="11" fill="'+fill+'" stroke="'+stroke+'"/>'
-      +'<text x="'+p.x+'" y="'+(p.y+18)+'" text-anchor="middle" fill="#e6e9f2" font-size="12">'+t+'</text>'
-      +'<text x="'+p.x+'" y="'+(p.y+33)+'" text-anchor="middle" fill="#7d859b" font-size="10">接上 '+(n.hits||0)+' 次 · '+esc(ago(n.lastAt))+' · '+badge+'</text></g>'
+    nodes+='<g data-id="'+esc(String(n.id))+'"><rect x="'+(p.x-NW/2)+'" y="'+p.y+'" width="'+NW+'" height="'+NH+'" rx="11" fill="'+fill+'" stroke="'+stroke+'"/>'
+      +'<text x="'+p.x+'" y="'+(p.y+18)+'" text-anchor="middle" fill="#e6e9f2" font-size="13">'+t+'</text>'
+      +'<text x="'+p.x+'" y="'+(p.y+33)+'" text-anchor="middle" fill="#7d859b" font-size="11">接上 '+(n.hits||0)+' 次 · '+esc(ago(n.lastAt))+' · '+badge+(hidden?' · ＋'+hidden+' 子':'')+'</text></g>'
   })
-  return '<svg class="tree-svg" viewBox="0 0 '+width+' '+height+'" width="100%" height="'+height+'" preserveAspectRatio="xMidYMin meet">'+edges+nodes+'</svg>'
+  // 2026-12-01：不按 100% 宽缩到一屏（树宽上万像素，缩完字小到看不见）——按 1:1 像素渲染，靠滚轮/拖动看。
+  return '<svg class="tree-svg" data-rootx="'+(rootPlaced?rootPlaced.x:-1)+'" viewBox="0 0 '+width+' '+height+'" width="'+width+'" height="'+height+'" preserveAspectRatio="xMidYMin meet">'+edges+nodes+'</svg>'
 }
 function candHtml(cs){
   if(!cs||!cs.length) return '<div class="empty">这一轮夜整理没有列同义候选。</div>'
@@ -1471,7 +1519,8 @@ async function tick(){
     const d = await r.json()
     if(!d || !d.ok) return
     plansBox.innerHTML = (d.plans&&d.plans.length) ? d.plans.map(planHtml).join('') : '<div class="empty">还没有计划版本。下次交 <code>plan_note</code> 时会出现在这里，带上 <code>line</code> 就能看见往上爬了几层。</div>'
-    if (treeView) { treeView.innerHTML = renderTreeSvg(d.tree); applyZoom() }
+    lastTree = d.tree
+    if (treeView) { treeView.innerHTML = renderTreeSvg(clipTree(d.tree)); if (!focusedOnce) { focusedOnce = true; focusRoot() } else applyZoom() }
     if (candsBox) candsBox.innerHTML = candHtml(d.candidates)
     const psEl = document.getElementById('planStats')
     if (psEl && d.counts && d.counts.pathStats) psEl.textContent = statLine(d.counts.pathStats)
@@ -1481,6 +1530,30 @@ async function tick(){
 }
 // 树窗口：滚轮缩放、拖动平移、按钮 ＋/－/⟲
 var zs = { scale: 1, tx: 0, ty: 0 }
+var focusedOnce = false
+// 2026-12-01：树宽上万像素，一屏放不下——默认只展开根和它的直接子，点节点再往下展开。
+var expanded = new Set()
+var lastTree = null
+function clipTree(tree){
+  function walk(n, depth){
+    var kids = n.children || []
+    var open = depth === 0 || expanded.has(String(n.id))
+    return Object.assign({}, n, { _kids: kids.length, children: open ? kids.map(function(k){ return walk(k, depth + 1) }) : [] })
+  }
+  return (tree || []).map(function(n){ return walk(n, 0) })
+}
+// 2026-12-01：树宽上万像素，打开先只看得见左边缘——首次把根节点居中，之后不抢用户拖动/缩放。
+function focusRoot(){
+  var svg = treeView && treeView.querySelector('svg')
+  if(!svg) return
+  var rx = Number(svg.getAttribute('data-rootx') || -1)
+  if(!(rx >= 0)) return
+  var w = treeView.clientWidth || 800
+  zs.scale = 1
+  zs.tx = Math.round(w/2 - rx)
+  zs.ty = 0
+  applyZoom()
+}
 function applyZoom(){
   var svg = treeView && treeView.querySelector('svg')
   if(!svg) return
@@ -1497,6 +1570,15 @@ function zoomAt(next, mx, my){
   applyZoom()
 }
 if (treeView){
+  treeView.addEventListener('click', function(e){
+    var g = e.target && e.target.closest ? e.target.closest('g[data-id]') : null
+    if(!g) return
+    var id = g.getAttribute('data-id')
+    if(!id) return
+    if(expanded.has(id)) expanded.delete(id); else expanded.add(id)
+    treeView.innerHTML = renderTreeSvg(clipTree(lastTree || []))
+    applyZoom()
+  })
   treeView.addEventListener('wheel', function(e){
     e.preventDefault()
     var r = treeView.getBoundingClientRect()
@@ -1679,6 +1761,83 @@ export function mergeSiblingsInto(db, aid, parentId, keptId, text, { threshold =
   return out
 }
 
+/**
+ * 2026-11-30：合并原来只在「落树刚好命中」时发生，历史重复柱子没人收（真库 686 条候选只合 2 次）。
+ * 这里给一个可反复跑的清理口：每个父下面按字面相似度（默认 0.7）把重复兄弟并进 keeper，
+ * keeper 取 hits 最高的那个（同分取最早的）。只动 main 边、不物理删；返回清单可当撤销依据。
+ */
+export function sweepMerges(db, aid, { threshold = 0.7, at = null } = {}) {
+  const stamp = at || new Date().toISOString()
+  const out = { groups: 0, merged: [], skipped: 0 }
+  try {
+    const parents = db.prepare("SELECT DISTINCT parent_id FROM intent_edge WHERE kind='main'").all().map((r) => String(r.parent_id))
+    for (const parentId of parents) {
+      const rows = db.prepare("SELECT n.id, n.text, n.hits FROM intent n JOIN intent_edge e ON e.child_id=n.id AND e.kind='main' WHERE n.agent_id=? AND e.parent_id=? AND n.status!='removed'").all(aid, parentId)
+      if (rows.length < 2) continue
+      // 先按 hits 降序：留下的是「被接得最多的那根」，被并的是重复柱子。
+      rows.sort((a, b) => (Number(b.hits) || 0) - (Number(a.hits) || 0) || String(a.id).localeCompare(String(b.id)))
+      const alive = new Set(rows.map((r) => String(r.id)))
+      let groupHit = false
+      // 逐个当基准：mergeSiblingsInto 会把「跟基准相似」的兄弟全折进来；
+      // 这样 a/b 互相都像、但不都像 keeper 的情况也不会漏（只拿 keeper 比一次会漏）。
+      for (const row of rows) {
+        if (!alive.has(String(row.id))) continue
+        const res = mergeSiblingsInto(db, aid, parentId, row.id, row.text, { threshold, at: stamp })
+        if (!res.merged.length) continue
+        groupHit = true
+        for (const m of res.merged) alive.delete(String(m.id))
+        out.merged.push(...res.merged)
+        out.skipped += Number(res.skipped) || 0
+      }
+      if (groupHit) out.groups++
+    }
+  } catch { /* 读不到就当没合 */ }
+  return out
+}
+
+/**
+ * 2026-12-01：字面相似度对「同义不同字」只能到 0.5 左右，accept=0.85 永远合不动（真库 25259 对同父兄弟，字面全同 0 对）。
+ * 这里把 [block, accept) 之间的同父对送模型判一句「是不是同一件事」，判是就按字面 sweep 同一套逻辑折进 keeper（hits 高的留）。
+ * 每轮 limit 对封顶，避免夜间被长调用拖住；judge 由调用方注入（宿主 hostChat，reasoningEffort 'low'，maxTokens 小）。
+ */
+export async function judgeSweepMerges(db, aid, { judge, block = 0.45, accept = 0.85, limit = 20, at = null } = {}) {
+  const stamp = at || new Date().toISOString()
+  const out = { pairs: 0, same: 0, merged: [] }
+  if (typeof judge !== 'function') return out
+  try {
+    const parents = db.prepare("SELECT DISTINCT parent_id FROM intent_edge WHERE kind='main'").all().map((r) => String(r.parent_id))
+    for (const parentId of parents) {
+      if (out.pairs >= limit) break
+      const rows = db.prepare("SELECT n.id, n.text, n.hits FROM intent n JOIN intent_edge e ON e.child_id=n.id AND e.kind='main' WHERE n.agent_id=? AND e.parent_id=? AND n.status!='removed'").all(aid, parentId)
+      if (rows.length < 2) continue
+      // 留下的是被接得最多的那根（同分取最早），跟字面 sweep 一个口径
+      rows.sort((a, b) => (Number(b.hits) || 0) - (Number(a.hits) || 0) || String(a.id).localeCompare(String(b.id)))
+      const alive = new Set(rows.map((r) => String(r.id)))
+      for (let i = 0; i < rows.length; i++) {
+        if (out.pairs >= limit) break
+        const a = rows[i]
+        if (!alive.has(String(a.id))) continue
+        for (let j = i + 1; j < rows.length; j++) {
+          if (out.pairs >= limit) break
+          const b = rows[j]
+          if (!alive.has(String(b.id))) continue
+          const score = mergeScore(a.text, b.text)
+          if (score < block || score >= accept) continue // 太不像，或字面已够像（字面 sweep 会合）
+          out.pairs++
+          let res = null
+          try { res = await judge(a.text, b.text) } catch { res = null }
+          if (!res || !res.same) continue
+          out.same++
+          const moved = foldNodeInto(db, aid, String(a.id), String(b.id), stamp)
+          alive.delete(String(b.id))
+          out.merged.push({ keeper: String(a.id), folded: String(b.id), score, moved: moved.length })
+        }
+      }
+    }
+  } catch { /* 判不动就当没合 */ }
+  return out
+}
+
 /** 读一个 0~1 的数值参数（merge.block / merge.accept 用），读不到或越界就用默认。 */
 function mergeNumOf(db, aid, key, dft) {
   try {
@@ -1701,4 +1860,37 @@ function mergeModeOf(db, aid) {
     const mode = String(v || 'off')
     return ['off', 'shadow', 'on'].includes(mode) ? mode : 'off'
   } catch { return 'off' }
+}
+
+/**
+ * 2026-11-30：落树之后补档补桶。
+ * 原因：判档在 2.5 秒预算里经常 skipped（真库 33/40），档一空，判桶也跟着不跑，
+ * 节点就光着。这里让「落树」和「判定」解耦：落树先成，判定回来再 UPDATE。
+ * 沿 leaf 的主父一路上溯得到 topDown 顺序（顶→近），按 tiers[i]/buckets[i] 写；
+ * 只补空、不覆盖已有值，不新建节点。
+ */
+export function setChainTierBucket(db, aid, leafId, { tiers = null, buckets = null } = {}) {
+  const ids = []
+  let cur = leafId ? String(leafId) : ''
+  const seen = new Set()
+  while (cur && !seen.has(cur) && ids.length < 12) {
+    seen.add(cur)
+    ids.push(cur)
+    cur = mainParentOf(db, aid, cur) || ''
+  }
+  const topDown = ids.reverse()
+  // 只写「这一条路径落的那几层」：链可能更长（上面还有根/更远的线），根不归路径管，不写档。
+  const n = Math.max(Array.isArray(tiers) ? tiers.length : 0, Array.isArray(buckets) ? buckets.length : 0)
+  const useTop = n > 0 ? topDown.slice(Math.max(0, topDown.length - n)) : []
+  let updated = 0
+  for (let i = 0; i < useTop.length; i++) {
+    const t = Array.isArray(tiers) && tiers[i] ? String(tiers[i]) : null
+    const b = Array.isArray(buckets) && buckets[i] ? String(buckets[i]) : null
+    if (!t && !b) continue
+    try {
+      const r = db.prepare(`UPDATE ${INTENT_TABLE} SET tier=COALESCE(tier, ?), bucket_id=COALESCE(bucket_id, ?) WHERE agent_id=? AND id=?`).run(t, b, String(aid), useTop[i])
+      if (r.changes) updated++
+    } catch { /* 单条失败不影响别的 */ }
+  }
+  return { nodes: topDown.length, updated }
 }

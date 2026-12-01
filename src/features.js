@@ -1531,8 +1531,22 @@ async function qqBatchExtract(db, aid, conv, text, turnSeed) {
   if (buf.length < BATCH) return null
   const budgetDay = localDay()
   if (!llmBudgetAllow(db, aid, budgetDay, 1).ok) return null
+  const batch = buf.slice()
   qqExtractBuf.set(key, [])
-  const facts = await model.extract([{ role: 'user', text: buf.join('\n') }])
+  let facts
+  try {
+    facts = await model.extract([{ role: 'user', text: batch.join('\n') }])
+  } catch {
+    // 抽失败把这批放回去。清空之后再抛，这几句就再也不会被抽。
+    const left = qqExtractBuf.get(key) || []
+    qqExtractBuf.set(key, batch.concat(left))
+    return null
+  }
+  if (!Array.isArray(facts)) {
+    const left = qqExtractBuf.get(key) || []
+    qqExtractBuf.set(key, batch.concat(left))
+    return null
+  }
   try { llmBudgetBump(db, aid, 'extract', budgetDay, 1) } catch { /* 记账失败不挡这一批 */ }
   let n = 0
   for (const m of facts) {

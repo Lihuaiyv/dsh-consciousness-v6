@@ -42,7 +42,8 @@ export function blockOf(input) {
   }
   // 标签推断
   if (/^exp[:.]|experiment/i.test(s)) return BLOCK.exp
-  if (/^split|^nightly|^batch|^diary|^整理|^切事|^批量/i.test(s)) return BLOCK.night
+  // 判边 causal: 和切事一样，是夜间整理，不能因为没写 block 就掉进聊天块
+  if (/^split|^nightly|^batch|^diary|^causal[:.]|^整理|^切事|^批量/i.test(s)) return BLOCK.night
   // 找核链（2026-11-23）：写/读都是聊天块；连树属于夜间整理
   if (/^frame:(tree|night)/i.test(s)) return BLOCK.night
   if (/^frame:/i.test(s)) return BLOCK.chat
@@ -73,7 +74,7 @@ export function blockLabel(input) {
 export function blockOfTask(label, lane) {
   const l = String(label || '')
   if (/^exp[:.]|^experiment/i.test(l)) return BLOCK.exp
-  if (/^split|^nightly|^batch|^diary|^整理|^切事|^批量/i.test(l)) return BLOCK.night
+  if (/^split|^nightly|^batch|^diary|^causal[:.]|^整理|^切事|^批量/i.test(l)) return BLOCK.night
   if (/^frame:(tree|night)/i.test(l)) return BLOCK.night
   if (/^frame:/i.test(l)) return BLOCK.chat
   const ln = String(lane || '')

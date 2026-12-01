@@ -13,8 +13,9 @@
  *     （bridge 当初传了 maxDays:1，结果只能活一天，这是个 bug）。
  */
 import { event } from '../kernel.js'
+import { localDay } from '../db.js'
 
-const dayOf = (at) => new Date(at).toISOString().slice(0, 10)
+const dayOf = (at) => localDay(new Date(at))
 
 function rowsOf(db, aid, key, at = Date.now(), withinDays = 0) {
   try {
@@ -30,12 +31,12 @@ function rowsOf(db, aid, key, at = Date.now(), withinDays = 0) {
 
 /** 这句说过几天（按天去重）。withinDays>0 时只数窗口内的。 */
 export function saidDays(db, aid, key, { at = Date.now(), withinDays = 0 } = {}) {
-  return new Set(rowsOf(db, aid, key, at, withinDays).map((r) => String(r.created_at || '').slice(0, 10))).size
+  return new Set(rowsOf(db, aid, key, at, withinDays).map((r) => localDay(r.created_at))).size
 }
 
 export function saidToday(db, aid, key, at = Date.now()) {
   const day = dayOf(at)
-  return rowsOf(db, aid, key, at).some((r) => String(r.created_at || '').slice(0, 10) === day)
+  return rowsOf(db, aid, key, at).some((r) => localDay(r.created_at) === day)
 }
 
 /**

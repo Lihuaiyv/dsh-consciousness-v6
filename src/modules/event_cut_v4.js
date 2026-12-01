@@ -10,6 +10,7 @@
  */
 
 import fs from 'node:fs'
+import { clockHm } from '../db.js'
 import { loadRows, groupBySession, embedRows, windowCurve, findValleys } from './event_split_v2.js'
 
 const NARR_SYS = [
@@ -275,11 +276,9 @@ export async function cutDayV4(db, aid, day, { complete, embed, onProgress = () 
     const curve = windowCurve(gv, { w })
     const deep = findValleys(curve, { quantile: valleyQuantile, smooth: 1 })
     const turnEdge = new Set()
-    const hardCuts = []
     for (let i = 1; i < g.rows.length; i++) {
       const a = g.rows[i - 1].turn_id, b = g.rows[i].turn_id
       if ((a || 'x:' + i) !== (b || 'y:' + i)) turnEdge.add(i)
-      if (Date.parse(g.rows[i].created_at) - Date.parse(g.rows[i - 1].created_at) >= 6 * 3600 * 1000) hardCuts.push(i)
     }
     const edges = [...turnEdge].sort((a, b) => a - b)
     if (!edges.length) { segs.push({ rows: g.rows, sess: g.session_id, g, start: 0, end: gv.length }); continue }
@@ -291,9 +290,7 @@ export async function cutDayV4(db, aid, day, { complete, embed, onProgress = () 
       if (cuts.some((c) => Math.abs(c - e) < minGap)) continue
       cuts.push(e)
     }
-    for (const h of hardCuts) {
-      if (h >= 4 && h <= gv.length - 4 && !cuts.some((c) => Math.abs(c - h) < 2)) cuts.push(h)
-    }
+    // 2026-11-19：隔 6 小时不在这里硬切。时间只写进后面的判缝提示词。
     cuts.sort((a, b) => a - b)
     const bounds = [0, ...cuts, gv.length]
     const pieces = []
@@ -361,7 +358,7 @@ export async function cutDayV4(db, aid, day, { complete, embed, onProgress = () 
     const feat = `【机器量的边界形状】（只作参考，不替你判断）\n两边落差合起来 ${f.depth.toFixed(2)}，掉得越多越像换了事；\n后一段有 ${Math.round(f.nw * 100)}% 的词是前一段没出现过的；\n中间隔了 ${gapStr}；\n后一段第一句是${f.role === 'user' ? '主人' : '我'}先说的。${gapHint}`
     const aNameStr = (a.n.anchors || []).join('、') || '（没给）'
     const bNameStr = (b.n.anchors || []).join('、') || '（没给）'
-    const hm = (r) => String(r.created_at || '').slice(11, 16)
+    const hm = (r) => clockHm(r.created_at)
     const aSpan = `共 ${a.rows.length} 句，${hm(a.rows[0])}–${hm(a.rows[a.rows.length - 1])}`
     const bSpan = `共 ${b.rows.length} 句，${hm(b.rows[0])}–${hm(b.rows[b.rows.length - 1])}`
     let text = `【前一段】（${aSpan}）最近${WIDE}句原话：\n${before}\n线索：${a.n.title}\n专名：${aNameStr}\n起因：${a.n.cause}\n经过：${a.n.process}\n结果：${a.n.result}\n\n【后一段】（${bSpan}）最前${WIDE}句原话：\n${after}\n线索：${b.n.title}\n专名：${bNameStr}\n起因：${b.n.cause}\n经过：${b.n.process}\n结果：${b.n.result}\n\n${withFeat ? feat : ''}`

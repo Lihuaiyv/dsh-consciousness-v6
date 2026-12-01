@@ -1,4 +1,4 @@
-import { now } from '../db.js'
+import { now, localDay } from '../db.js'
 import { err, nid, agent, active, event, getParam, getFlag, setFlag } from '../kernel.js'
 import { runBound } from '../algo/index.js'
 import { learnSetpoint, SP_FLOOR, SP_CEIL } from '../algo/deficit.js'
@@ -467,7 +467,7 @@ export function consumeToken(db, aid, cls) {
   active(db, aid)
   if (!CAP[cls]) err(400, 'INVALID_ARGUMENT', '令牌类别必须是 c1–c4')
   const tokens = refillTokens(db, aid)
-  const today = now().slice(0, 10)
+  const today = localDay()
   if (countChangesOnDay(db, aid, today) >= 1) err(409, 'COOLDOWN', '今天已经有一次变更，全局每天上限 1')
   if (Number(tokens[cls] || 0) < 1) err(409, 'BUDGET', '令牌不足', { tokens, class: cls })
   tokens[cls] = +(Number(tokens[cls]) - 1).toFixed(3)

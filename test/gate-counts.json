@@ -6,9 +6,14 @@
       "expect": 13
     },
     {
+      "file": "test/day-bound-changes.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 2
+    },
+    {
       "file": "test/intent.test.mjs",
       "timeoutMs": 60000,
-      "expect": 63
+      "expect": 66
     },
     {
       "file": "test/plan-climb.test.mjs",
@@ -88,7 +93,7 @@
     {
       "file": "scripts/check-event-cut-v2.mjs",
       "timeoutMs": 60000,
-      "expect": 25
+      "expect": 26
     },
     {
       "file": "scripts/check-event-causal.mjs",
@@ -298,7 +303,7 @@
     {
       "file": "test/frame-chain.test.mjs",
       "timeoutMs": 60000,
-      "expect": 38
+      "expect": 39
     },
     {
       "file": "test/frame-read.test.mjs",

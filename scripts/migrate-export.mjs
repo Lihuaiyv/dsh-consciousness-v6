@@ -30,6 +30,16 @@ const H = home()
 const RT = path.resolve(R, '..', 'runtime')
 // 数据可能已经收进插件目录（runtime\），有就优先用那边，别再读 ~/.dsh 的旧位置
 const dataPath = (n) => { const rt = path.join(RT, n); return fs.existsSync(rt) ? rt : path.join(H, n) }
+// 记下哪些 data/ 目录是从 runtime 读的。恢复时只把这些摊回 runtime，其余仍进 DSH_HOME。
+const runtimeDirs = []
+function markRuntime(name, abs) {
+  if (!abs) return
+  let target = abs
+  try { if (fs.existsSync(abs) && fs.statSync(abs).isFile()) target = path.dirname(abs) } catch { /* 保持原路径 */ }
+  const rel = path.relative(RT, target)
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return
+  if (!runtimeDirs.includes(name)) runtimeDirs.push(name)
+}
 const LEAN = has('--lean')
 const WITH_BACKUPS = has('--with-backups')
 const NO_PLUGINS = has('--no-plugins')
@@ -58,7 +68,7 @@ try {
 fs.mkdirSync(pkg, { recursive: true })
 
 // ── 复制工具 ────────────────────────────────────────────────────────
-const SKIP_NAMES = new Set(['node_modules', '.git', 'scratch', 'var', '__pycache__', 'wechatauto_logs'])
+const SKIP_NAMES = new Set(['node_modules', '.git', '.ssh', '.venv', 'scratch', 'var', '__pycache__', 'wechatauto_logs'])
 const SKIP_SUFFIX = ['.log', '.db-wal', '.db-shm', '.bak']
 const SKIP_PREFIX = ['_bak_', '_tmp_', 'app.db.before-']
 function shouldSkip(name) {
@@ -182,6 +192,7 @@ const dataDir = path.join(pkg, 'data')
 const conOut = path.join(dataDir, 'consciousness')
 fs.mkdirSync(conOut, { recursive: true })
 const dbSrc = dbPath()
+markRuntime('consciousness', path.dirname(dbSrc))
 if (!fs.existsSync(dbSrc)) {
   console.error('  找不到库：' + dbSrc)
   process.exit(1)
@@ -207,17 +218,42 @@ console.log('  app.db ' + (sizeOf(dbOut) / 1024 / 1024).toFixed(1) + ' MB，校�
 // ── 3. 其余运行数据 ──────────────────────────────────────────────────
 console.log('\n[3/6] 运行数据')
 // consciousness 下除库和备份之外的东西（文档、故事、画、研究）
-const conExtra = copyDir(dataPath('consciousness'), conOut, (src) => {
+const conSrc = dataPath('consciousness')
+markRuntime('consciousness', conSrc)
+const conExtra = copyDir(conSrc, conOut, (src) => {
   const base = path.basename(src)
   if (base === 'app.db' || base.startsWith('app.db.')) return false
   if (!WITH_BACKUPS && base === 'backups') return false
   return true
 })
 console.log('  consciousness 其它 ' + conExtra + ' 个文件')
+// 库已经在 runtime，但有的研究报告还写在 ~/.dsh。较新的补进包，家目录原件不动。
+const homeResearch = path.join(H, 'consciousness', 'research')
+if (fs.existsSync(homeResearch)) {
+  const packed = path.join(conOut, 'research')
+  fs.mkdirSync(packed, { recursive: true })
+  let n = 0
+  for (const name of fs.readdirSync(homeResearch)) {
+    const from = path.join(homeResearch, name)
+    let st
+    try { st = fs.statSync(from) } catch { continue }
+    if (!st.isFile()) continue
+    const to = path.join(packed, name)
+    if (!fs.existsSync(to) || st.mtimeMs > fs.statSync(to).mtimeMs) {
+      fs.copyFileSync(from, to)
+      n++
+    }
+  }
+  if (n) console.log('  research 从家目录补进包 ' + n + ' 个较新文件')
+}
 
 const small = ['memory', 'skills', 'storages', 'xiaoxi-heart']
 let smallN = 0
-for (const d of small) smallN += copyDir(dataPath(d), path.join(dataDir, d))
+for (const d of small) {
+  const src = dataPath(d)
+  markRuntime(d, src)
+  smallN += copyDir(src, path.join(dataDir, d))
+}
 // 根级小文件：密钥、匿名 id、用量
 for (const f of ['.credentials.yaml', '.anonymous-user-id', '.dshw-size.json', '.dshw-usage.json']) {
   const src = path.join(H, f)
@@ -239,8 +275,16 @@ if (!LEAN) {
 }
 
 // QQ 桥的运行数据（会话映射、记忆、图片索引），不带走日志和探针
-const qqN = copyDir(dataPath('qq-bridge'), path.join(dataDir, 'qq-bridge'))
+const qqSrc = dataPath('qq-bridge')
+markRuntime('qq-bridge', qqSrc)
+const qqN = copyDir(qqSrc, path.join(dataDir, 'qq-bridge'))
 if (qqN) console.log('  qq-bridge ' + qqN + ' 个文件')
+
+// 外发表情在 runtime\qq-stickers，profile 的 fileSendDirs 指这里
+const stickerSrc = dataPath('qq-stickers')
+markRuntime('qq-stickers', stickerSrc)
+const stickerN = copyDir(stickerSrc, path.join(dataDir, 'qq-stickers'))
+if (stickerN) console.log('  qq-stickers ' + stickerN + ' 个文件')
 
 // NapCat 只带配置，不带 346MB 本体
 const napcatOut = path.join(dataDir, 'napcat')
@@ -267,16 +311,22 @@ const profileN = copyFiles(profileDir, path.join(profilesOut, 'desktop'), [
 const patches = path.join(profileDir, 'patches')
 if (fs.existsSync(patches)) copyDir(patches, path.join(profilesOut, 'desktop', 'patches'))
 console.log('  文件 ' + profileN + ' 个（不含 node_modules）')
+let ffmpegPath = ''
+try {
+  const yml = fs.readFileSync(path.join(profileDir, 'cordis.patch.yml'), 'utf8')
+  const found = yml.match(/ffmpegPath:\s*([A-Za-z]:[\\/][^\s#'"]+)/)
+  if (found) ffmpegPath = found[1]
+} catch { /* 没有这份配置 */ }
 
 // ── 5. 同伴插件 ──────────────────────────────────────────────────────
 console.log('\n[5/6] 同伴插件')
 if (!NO_PLUGINS) {
   const pluginsOut = path.join(pkg, 'plugins')
   const sibling = path.dirname(R)
-  for (const name of ['dsh-qq-onebot-bridge', 'dsh-video-skin-overlay-fix']) {
+  for (const name of ['dsh-qq-onebot-bridge', 'dsh-video-skin-overlay-fix', 'dsh-bci-bridge']) {
     const src = path.join(sibling, name)
     if (!fs.existsSync(src)) {
-      console.log('  ! 缺 ' + name + '（profile 里还 link 着它，恢复要手补）')
+      console.log('  ! 缺 ' + name + '（恢复后这条同伴插件要手补）')
       continue
     }
     const n = copyDir(src, path.join(pluginsOut, name))
@@ -338,6 +388,26 @@ DSH_HOME：${H}
 `
 fs.writeFileSync(path.join(pkg, 'README.md'), readme, 'utf8')
 
+console.log('  来自 runtime：' + (runtimeDirs.length ? runtimeDirs.join(', ') : '无'))
+
+let nodeExe = ''
+try {
+  const schedFile = path.join(dataPath('storages'), 'schedule.json')
+  const data = JSON.parse(fs.readFileSync(schedFile, 'utf8'))
+  const found = []
+  const walk = (v) => {
+    if (typeof v === 'string') {
+      const m = v.match(/[A-Za-z]:\\[^\s"']*node\.exe/i)
+      if (m) found.push(m[0])
+      return
+    }
+    if (Array.isArray(v)) { for (const x of v) walk(x); return }
+    if (v && typeof v === 'object') { for (const x of Object.values(v)) walk(x) }
+  }
+  walk(data)
+  nodeExe = found[0] || ''
+} catch { /* 没有定时任务 */ }
+
 // ── manifest：逐文件 sha256 ──────────────────────────────────────────
 console.log('\n计算校验和……')
 const files = walkFiles(pkg).filter((f) => f !== 'manifest.json')
@@ -360,6 +430,9 @@ const manifest = {
     dshHome: H,
     repoRoot: R,
     userHome: os.homedir(),
+    runtimeDirs,
+    ffmpegPath,
+    nodeExe,
     pluginVersion: (() => { try { return JSON.parse(fs.readFileSync(path.join(R, 'package.json'), 'utf8')).version } catch { return null } })(),
     dshVersion: (() => {
       try { return JSON.parse(fs.readFileSync(path.join(H, 'profiles', 'desktop', 'node_modules', '@deepseek-ai', 'dsh-base', 'package.json'), 'utf8')).version } catch { return null }

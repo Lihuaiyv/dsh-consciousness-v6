@@ -12,7 +12,7 @@
 
 ## 现在到哪（最新情况）
 
-现行切事是 v4：`src/host/workers.js` 看到 `events.cut.v2.mode=shadow|on` 就调用 `cutDayV4`，经 `writeEventsV2` 写入 `events_v2`。旧切法 `events.cut.enabled=off`，`cold_events` / `hot_events` 不再长。
+现行切事是 v4：`src/host/workers.js` 看到 `events.cut.v2.mode=shadow|on` 就调用 `cutDayV4`，经 `writeEventsV2` 写入 `events_v2`。旧切法 `events.cut.enabled=off`，`cold_events` / `hot_events` 不再长。判缝提示词里的钟点是北京时间。隔 6 小时不再先切开，只写进提示词。
 只切「前一天」，当天白天的碎片要等明天才长成事。
 下面「完整链条」里 11-13 那一批是旧切法的过程记录。
 

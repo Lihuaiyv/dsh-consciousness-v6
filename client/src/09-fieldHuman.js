@@ -62,7 +62,24 @@
     }
 
     function dayText(iso) {
-      return iso ? String(iso).slice(0, 10) : '—'
+      const s = String(iso || '')
+      if (!s) return '—'
+      const t = Date.parse(s)
+      if (!Number.isFinite(t)) return s.slice(0, 10)
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+      }).formatToParts(new Date(t))
+      const g = (type) => parts.find((p) => p.type === type)?.value || ''
+      return g('year') + '-' + g('month') + '-' + g('day')
+    }
+    function bjHm(iso) {
+      const t = Date.parse(iso)
+      if (!Number.isFinite(t)) return ''
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+      }).formatToParts(new Date(t))
+      const g = (type) => parts.find((p) => p.type === type)?.value || ''
+      return g('hour') + ':' + g('minute')
     }
 
     function parseRelValue(raw) {
@@ -310,7 +327,7 @@
             items.slice(0, 5).map((c) => h('div', {
               key: c.id, style: { display: 'flex', gap: 8, alignItems: 'baseline', marginTop: 3, flexWrap: 'wrap' },
             },
-            h('span', { className: 'dshc-mono dshc-sub', style: { minWidth: 88 } }, dayText(c.applied_at) + ' ' + String(c.applied_at || '').slice(11, 16)),
+            h('span', { className: 'dshc-mono dshc-sub', style: { minWidth: 88 } }, dayText(c.applied_at) + ' ' + bjHm(c.applied_at)),
             h('span', { className: 'm dshc-mono', style: { flex: 1, whiteSpace: 'normal' } }, changePreview(c)))))))
     }
     function SelfIdeaRow({ t, draftsList }) {

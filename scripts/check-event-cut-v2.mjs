@@ -203,6 +203,18 @@ ok('标题不重名', new Set(titles).size === titles.length, titles)
 ok('每件线索至少两个', out.events.every((e) => Array.isArray(e.cues) && e.cues.length >= 2), out.events.map((e) => (e.cues || []).length))
 ok('冷热库没被动', db.prepare('SELECT COUNT(*) c FROM cold_events').get().c === coldBefore && db.prepare('SELECT COUNT(*) c FROM hot_events').get().c === hotBefore)
 
-console.log('\n通过 ' + (25 - fails) + ' / 25')
+// 隔 7 小时不再硬切。只留一个换轮，而且换轮贴在开头（离边太近，谷也切不了）。
+// 中间空 7 小时。句子一样，避免向量自己造谷。硬切还在的话这里会被劈成两段。
+const day6 = '2026-11-20'
+const sameLine = '同一件事还在接着办，没有换话题'
+for (let i = 0; i < 12; i++) {
+  const at = new Date(Date.parse('2026-11-20T01:00:00Z') + (i < 6 ? i * 60000 : 7 * 3600000 + i * 60000)).toISOString()
+  db.prepare('INSERT INTO fragments(id,agent_id,session_id,turn_id,seq,role,text,created_at,day) VALUES(?,?,?,?,?,?,?,?,?)')
+    .run('z' + i, aid, 's6', i < 2 ? 'tza' : 'tzb', i, i % 2 ? 'assistant' : 'user', sameLine, at, day6)
+}
+const out6 = await cutDayV4(db, aid, day6, { complete, embed })
+ok('隔 7 小时不硬切成两段', out6.stats.segments === 1, out6.stats)
+
+console.log('\n通过 ' + (26 - fails) + ' / 26')
 console.log('段 ' + out.stats.segments + ' / 件 ' + out.stats.events + ' / 调用 ' + out.stats.calls)
 if (fails) process.exitCode = 1

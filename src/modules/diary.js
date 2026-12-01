@@ -10,7 +10,7 @@
  * 依赖方向：diary.js 不 import archive.js（archive 反过来 import 它），避免循环。
  */
 
-import { now, localDay, localDayBounds } from '../db.js'
+import { now, localDay, localDayBounds, clockHm } from '../db.js'
 import { nid, getParam, model } from '../kernel.js'
 import { foldValueWeights } from './sangguan/vweights.js'
 import { feelIdsOnDay } from './feel.js'
@@ -411,7 +411,7 @@ export function collectMoments(db, aid, day) {
     mine.sort((a, b) => Math.abs(Number(b.total) || 0) - Math.abs(Number(a.total) || 0))
     for (const r of mine.slice(0, 4)) {
       const t = String(r.text || '').trim()
-      if (t) feels.push({ at: String(r.at).slice(11, 16), iso: String(r.at), text: clip(t, 120) })
+      if (t) feels.push({ at: clockHm(r.at), iso: String(r.at), text: clip(t, 120) })
     }
   } catch { /* 老库没有 feel */ }
   const beats = []
@@ -426,7 +426,7 @@ export function collectMoments(db, aid, day) {
       // 同一句话有时被连判两次（两条 label 不同），只留更重的那条。
       if (!cause || seenCause.has(cause)) continue
       seenCause.add(cause)
-      beats.push({ at: String(r.started_at).slice(11, 16), iso: String(r.started_at), label: r.label, text: cause })
+      beats.push({ at: clockHm(r.started_at), iso: String(r.started_at), label: r.label, text: cause })
     }
   } catch { /* 老库没有 affect_episodes */ }
   return { feels, beats }
@@ -680,7 +680,7 @@ export function selectPrompt(name, day, cands, params) {
   let used = 0
   for (const c of cands) {
     const row = {
-      id: c.id, when: String(c.start_at || c.created_at || '').slice(11, 16),
+      id: c.id, when: clockHm(c.start_at || c.created_at),
       title: clip(c.title, 40), gist: clip(c.summary, 60), score: c.score,
     }
     const line = JSON.stringify(row)
@@ -784,7 +784,7 @@ export async function groupTopics(db, aid, day, cands, opt = {}) {
   const name = opt.name || '我'
   const rows = cands.slice(0, 30).map((c) => ({
     id: c.id,
-    when: String(c.start_at || c.created_at || '').slice(11, 16),
+    when: clockHm(c.start_at || c.created_at),
     title: clip(c.title, 30),
     gist: clip(c.summary, 60),
     turns: Number(c.turns) || 0,
@@ -1072,10 +1072,10 @@ export async function prepareDiary(db, aid, day, opt = {}) {
           const at = Date.parse(a.at)
           if (!Number.isFinite(at) || at < span.from - 30 * 60e3 || at > span.to + 30 * 60e3) continue
           if (tMoments.some((m) => m.text === a.text)) continue
-          tMoments.push({ at: String(a.at).slice(11, 16), text: a.text, kind: a.kind })
+          tMoments.push({ at: clockHm(a.at), text: a.text, kind: a.kind })
         }
       }
-      const at = span ? String(new Date(span.from).toISOString()).slice(11, 16) : ''
+      const at = span ? clockHm(span.from) : ''
       return { title: s.title || '这一件', at, lines: got.lines, turns: got.turns, moments: tMoments }
     })
     // 没落进任何一段的几刻，单独成一件——别丢。
@@ -1085,10 +1085,10 @@ export async function prepareDiary(db, aid, day, opt = {}) {
       const got = fetchAnchorLines(db, aid, a, { maxChars: 1500 })
       groups.push({
         title: a.text,
-        at: String(a.at).slice(11, 16),
+        at: clockHm(a.at),
         lines: got.lines,
         turns: got.turns,
-        moments: [{ at: String(a.at).slice(11, 16), text: a.text, kind: a.kind }],
+        moments: [{ at: clockHm(a.at), text: a.text, kind: a.kind }],
       })
     }
     if (groups.length > 12) groups = groups.slice(0, 12)
@@ -1098,10 +1098,10 @@ export async function prepareDiary(db, aid, day, opt = {}) {
       const got = fetchAnchorLines(db, aid, a, { maxChars: 3000 })
       return {
         title: a.text,
-        at: String(a.at).slice(11, 16),
+        at: clockHm(a.at),
         lines: got.lines,
         turns: got.turns,
-        moments: [{ at: String(a.at).slice(11, 16), text: a.text, kind: a.kind }],
+        moments: [{ at: clockHm(a.at), text: a.text, kind: a.kind }],
       }
     })
   } else {

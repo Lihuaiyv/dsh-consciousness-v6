@@ -17,10 +17,26 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-/** QQ 桥运行目录。测试可传入 dir，生产用家目录下的 qq-bridge。 */
+/** 插件仓库的真身。经 profile 的 junction 加载时，import.meta.url 会落在 node_modules 里。 */
+function repoRootReal() {
+  let root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  try { root = fs.realpathSync(root) } catch { /* 拿不到真身就用原路径 */ }
+  return root
+}
+
+/** 桥的运行数据收进插件目录后在这里。目录不在就回落家目录。 */
+function runtimeQqBridgeDir() {
+  return path.resolve(repoRootReal(), '..', 'runtime', 'qq-bridge')
+}
+
+/** QQ 桥运行目录。测试可传入 dir。生产优先 runtime，没有再回家目录。 */
 export function qqBridgeDir(dir) {
-  return dir ? String(dir) : path.join(dshHome(), 'qq-bridge')
+  if (dir) return String(dir)
+  const rt = runtimeQqBridgeDir()
+  try { if (fs.existsSync(rt)) return rt } catch { /* 读不到就回落 */ }
+  return path.join(dshHome(), 'qq-bridge')
 }
 
 /** 读一个 JSON 文件。读不到或不是 JSON 就返回 null，不抛。 */
@@ -44,6 +60,10 @@ export function dshHome(env = process.env) {
 function qqSessionsCandidates(home, env = process.env) {
   const out = []
   try { out.push(path.join(process.cwd(), 'qq-sessions.json')) } catch { /* ignore */ }
+  // 只在读真家目录时把 runtime 放前面。测试传入的临时目录不要串到真机。
+  if (path.resolve(String(home)) === path.resolve(dshHome(env))) {
+    out.push(path.join(runtimeQqBridgeDir(), 'qq-sessions.json'))
+  }
   out.push(path.join(home, 'consciousness', 'qq-sessions.json'))
   out.push(path.join(home, 'qq-bridge', 'qq-sessions.json'))
   // 桥接现在把工作目录放在 profile 下；以前只认 cwd，换个启动目录就找不到
@@ -166,8 +186,9 @@ export function createFileSeam(options = {}) {
     }
     // 候选文件全都没读到：ENOENT 是「还没有」，其它是「读不了」
     const missing = lastErr && lastErr.e && (lastErr.e.code === 'ENOENT' || lastErr.e.code === 'ENOTDIR')
+    const why = lastErr && lastErr.e ? errorText(lastErr.e) : ''
     return fail(id, missing ? 'absent' : 'error',
-      missing ? '还没有这个文件（': '读不了 ' + (lastErr && lastErr.file) + '：',
+      missing ? '还没有这个文件（' : '读不了 ' + ((lastErr && lastErr.file) || '') + '：' + why,
       lastErr && lastErr.file)
   }
 

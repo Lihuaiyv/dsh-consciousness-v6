@@ -7,7 +7,7 @@
  * 共享件只 import 不搬：情绪、驱力、人格轴、关系主动性、预算服务、参数、flags。
  * 事由由 ./trigger.js 给；额度记账在 ./budget.js；偏好见 ./prefs.js。
  */
-import { now } from '../../db.js'
+import { now, localDay, localDayBounds } from '../../db.js'
 import { getParam, getAffect, getDrive } from '../../core.js'
 import { getFlag, setFlag } from '../../kernel.js'
 import { readAxes, driveAmp } from '../../modules/traits.js'
@@ -170,7 +170,7 @@ export function proactiveTiming(hoursSince) {
 
 /** 今天已经让模型试着开口几次（SILENT 也算一次，防心跳每 10 分钟反复烧 token） */
 export function proactiveAttemptsToday(db, aid) {
-  const day = now().slice(0, 10)
+  const day = localDay()
   try {
     const j = JSON.parse(getFlag(db, 'proactive_attempt:' + aid) || 'null')
     if (j && j.day === day) return Number(j.n) || 0
@@ -179,7 +179,7 @@ export function proactiveAttemptsToday(db, aid) {
 }
 
 export function noteProactiveAttempt(db, aid) {
-  const day = now().slice(0, 10)
+  const day = localDay()
   try {
     setFlag(db, 'proactive_attempt:' + aid, JSON.stringify({ day, n: proactiveAttemptsToday(db, aid) + 1 }))
   } catch { /* 计数失败不影响开口 */ }
@@ -280,9 +280,10 @@ export function decideSpeak(db, aid, { manual = false, at = Date.now(), trigger 
   }
 
   // ---- 数字全部现算，只读 ----
-  const today = now().slice(0, 10)
+  const today = localDay()
+  const bounds = localDayBounds(today)
   let saidToday = 0
-  try { saidToday = Number(db.prepare("SELECT COUNT(*) n FROM proactive WHERE agent_id=? AND created_at LIKE ?" + SELF_SENT_SQL).get(aid, today + '%').n || 0) } catch { saidToday = 0 }
+  try { saidToday = Number(db.prepare('SELECT COUNT(*) n FROM proactive WHERE agent_id=? AND created_at>=? AND created_at<?' + SELF_SENT_SQL).get(aid, bounds.start, bounds.end).n || 0) } catch { saidToday = 0 }
   const lastAt = a.last_interaction_at ? Date.parse(a.last_interaction_at) : 0
   const hoursSince = lastAt ? +((at - lastAt) / 3600000).toFixed(2) : 999
   const cx = proactiveCost(db, aid)
@@ -324,7 +325,7 @@ export function decideSpeak(db, aid, { manual = false, at = Date.now(), trigger 
     const gate = proactiveGate(db, aid, it.dim)
     if (!gate.ok) { c.blocked = 'cooldown'; c.why = '冷却到 ' + String(gate.until || '').slice(0, 16).replace('T', ' '); continue }
     let dup = null
-    try { dup = db.prepare("SELECT 1 FROM proactive WHERE agent_id=? AND dim=? AND created_at LIKE ?" + SELF_SENT_SQL).get(aid, it.dim, today + '%') } catch { dup = null }
+    try { dup = db.prepare('SELECT 1 FROM proactive WHERE agent_id=? AND dim=? AND created_at>=? AND created_at<?' + SELF_SENT_SQL).get(aid, it.dim, bounds.start, bounds.end) } catch { dup = null }
     if (dup) { c.blocked = 'already_today'; c.why = '这个方向今天说过了'; continue }
     if (DIM_NEEDS_EVIDENCE[it.dim] && ev.items === 0) {
       c.blocked = 'no_evidence'; c.why = '这一维要真事，手头 0 条'; continue
@@ -451,7 +452,7 @@ export function decideSpeak(db, aid, { manual = false, at = Date.now(), trigger 
   const dayLimit = Math.max(1, Math.min(20, Number(getParam(db, aid, 'proactive.daily_disturb_limit')) || 2))
   const monthLimit = Math.max(dayLimit, Number(getParam(db, aid, 'proactive.monthly_disturb_limit')) || 30)
   const spend = proactiveSpend(db, aid)
-  const daySpend = Math.max(saidToday, spend.day === now().slice(0, 10) ? spend.n : 0)
+  const daySpend = Math.max(saidToday, spend.day === today ? spend.n : 0)
   const budgetExempt = owedOnce || manual
   const budgetOk = budgetExempt || (daySpend < dayLimit && monthUsed < monthLimit)
   G('disturb', budgetOk, '今天额度 ' + dayLimit + ' 句，已用 ' + daySpend + '（月 ' + monthUsed + ' / ' + monthLimit + ' 兜底）'

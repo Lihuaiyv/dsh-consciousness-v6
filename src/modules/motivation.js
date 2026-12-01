@@ -838,6 +838,8 @@ function serializePath(arr) {
     // 2026-11-29：每层那句「这一层回答了什么」也要存下来——写歪不一定要当场抓住，但一定要留痕。
     const why = String((s && (s.why || s.answered)) || '').trim()
     if (why) o.why = why.slice(0, 60)
+    const bid = String((s && (s.bucketId || s.bucket_id)) || '').trim()
+    if (bid) o.bucketId = bid
     return o
   }))
 }
@@ -860,6 +862,11 @@ function latestPathDraft(db, agentId, { turnId = null } = {}) {
         const seg = { text: String((s && s.text) || ''), pick: String((s && s.pick) || '') }
         const cid = String((s && (s.carryId || s.carry_id)) || '').trim()
         if (cid) seg.carryId = cid
+        // 写进去的 why 收口回读也要带上。丢掉的话，climb=on 会把写过自答的草稿判成 why-required。
+        const why = String((s && (s.why || s.answered)) || '').trim()
+        if (why) seg.why = why
+        const bid = String((s && (s.bucketId || s.bucket_id)) || '').trim()
+        if (bid) seg.bucketId = bid
         return seg
       }),
       fromSeq: row.seq,
@@ -867,7 +874,7 @@ function latestPathDraft(db, agentId, { turnId = null } = {}) {
   } catch { return { path: [], fromSeq: null } }
 }
 
-export function submitPlan(db, agentId, { sessionId = null, motive = '', source = '', items = null, deferred = null, note = '', close = false, line = '', rel = '', path = null, pathSkip = '', enforcePath = false, carryMode = 'off', landMode = 'write', climbMode = 'off', system = false } = {}) {
+export function submitPlan(db, agentId, { sessionId = null, motive = '', source = '', items = null, deferred = null, note = '', close = false, line = '', rel = '', path = null, tiers = null, buckets = null, pathSkip = '', enforcePath = false, carryMode = 'off', landMode = 'write', climbMode = 'off', system = false } = {}) {
   // 内存拿不到（重载 / steer 步没走 preStep）时读库兜底，别让这一轮直接 no-turn 锁死。
   const ctx = currentMotivationTurn(agentId, sessionId) || motivationTurnFallback(db, agentId)
   if (!ctx) return { ok: false, reason: 'no-turn' }
@@ -1059,6 +1066,14 @@ export function submitPlan(db, agentId, { sessionId = null, motive = '', source 
       }
     }
   }
+  // 桶号写进草稿。收口常常不再带 path，只回读上一版；不写进 path_json，桶号就跟着丢。
+  if (Array.isArray(effPath) && Array.isArray(buckets) && buckets.length === effPath.length) {
+    effPath = effPath.map((s, i2) => {
+      const seg = (s && typeof s === 'object') ? { ...s } : { text: String(s || '') }
+      if (buckets[i2]) seg.bucketId = String(buckets[i2])
+      return seg
+    })
+  }
   let pathJson = Array.isArray(effPath) && effPath.length ? serializePath(effPath) : null
   // 2026-11-26 裁决：强制点从「第一版」搬到「收口版」。
   // 第一版信息最少、问了也答不出；收口才是唯一真正落树的时刻。
@@ -1108,7 +1123,11 @@ export function submitPlan(db, agentId, { sessionId = null, motive = '', source 
     } else if (pathJson && !close && landMode === 'write') {
       // 写版就落（不是「收口给了父」那条，两者别混：这一支必须有 effPath）
       const out = landPathCore(db, agentId, {
-        segs: effPath, turnId: ctx.turnId, itemId: firstOpen ? firstOpen.id : null, hang: false,
+        segs: (Array.isArray(buckets) && buckets.length === effPath.length
+          ? effPath.map((s, i2) => ({ ...(s && typeof s === 'object' ? s : { text: s }), bucketId: buckets[i2] || null }))
+          : effPath), turnId: ctx.turnId, itemId: firstOpen ? firstOpen.id : null, hang: false,
+        // 2026-11-30：档位由调用方判好后传进来（topDown 顺序）；不传就还是老行为。
+        tiers: Array.isArray(tiers) && tiers.length === effPath.length ? tiers : null,
       })
       lineId = out.leafId || null
       landedInfo = { openId: out.openId, created: out.created, reused: out.reused, pendingParentId: out.pendingParentId }
@@ -1133,10 +1152,17 @@ export function submitPlan(db, agentId, { sessionId = null, motive = '', source 
         const draft = (Array.isArray(effPath) && effPath.length)
           ? effPath
           : latestPathDraft(db, agentId, { conversationId: ctx.conversationId, turnId: ctx.turnId })
-        const draftPath = Array.isArray(draft) ? draft : (draft && draft.path) || []
+        const rawDraft = Array.isArray(draft) ? draft : (draft && draft.path) || []
         const draftPathFrom = Array.isArray(draft) ? null : (draft && draft.fromSeq) || null
+        // 2026-11-30：收口这一刀原来只把草稿交给 touchPath，buckets 被丢掉——
+        // 写版分支 L1108 有合并、收口分支没有，于是判桶结果永远进不了 intent.bucket_id。
+        const draftPath = rawDraft.map((s, i2) => {
+          const seg = (s && typeof s === 'object') ? { ...s } : { text: String(s || '') }
+          if (Array.isArray(buckets) && buckets.length === rawDraft.length) seg.bucketId = buckets[i2] || null
+          return seg
+        })
         if (draftPath.length) {
-          const pr = touchPath(db, agentId, { path: draftPath, turnId: ctx.turnId, itemId: firstOpen ? firstOpen.id : null, climb: climbNow, unlocked: climbGate.unlocked })
+          const pr = touchPath(db, agentId, { path: draftPath, turnId: ctx.turnId, itemId: firstOpen ? firstOpen.id : null, climb: climbNow, unlocked: climbGate.unlocked, tiers: (Array.isArray(tiers) && tiers.length === draftPath.length) ? tiers : null })
           if (!pr.ok) return fail(pr.reason)
           lineId = pr.lineId || null
           if (!pathJson) pathFromSeq = draftPathFrom
@@ -1184,7 +1210,7 @@ export function submitPlan(db, agentId, { sessionId = null, motive = '', source 
   } catch (e) {
     if (needTx) { try { db.exec('ROLLBACK') } catch { /* 无事务时忽略 */ } }
     const msg = String((e && e.message) || e)
-    if (msg === 'chain-disconnected' || msg === 'cycle' || msg === 'carry-target-missing') return { ok: false, reason: msg }
+    if (msg === 'chain-disconnected' || msg === 'cycle' || msg === 'carry-target-missing' || msg === 'root-has-parent' || msg === 'tier-jump' || msg === 'tier-stack' || msg === 'tier-backward') return { ok: false, reason: msg }
     return { ok: false, reason: 'path-error:' + msg.slice(0, 80) }
   }
 }

@@ -5,7 +5,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { openDb, now, localDay } from '../src/db.js'
+import { openDb, now, localDay, clockHm } from '../src/db.js'
 import { attachDb } from '../src/algo/index.js'
 import { collectMoments, attachMoments, writePrompt, checkDiary, buildDiaryV2 } from '../src/modules/diary.js'
 
@@ -38,6 +38,7 @@ epIns.run('e4', AID, '昨天重的那句', 'lost', 0.9, yday)
 
 const m = collectMoments(db, AID, today)
 check('moments：当天 feel 都在', m.feels.length === 2, m.feels)
+check('moments：钟点是北京时间', m.feels[0].at === clockHm(db.prepare('SELECT at FROM affect_feel WHERE id=?').get('f1').at), m.feels[0])
 check('moments：前一天的 feel 不进', !m.feels.some((f) => f.text.includes('昨天')), m.feels)
 check('moments：同一句话判了两次只留一条', m.beats.length === 1, m.beats)
 check('moments：不够重的 beat 不进', m.beats.every((b) => b.text !== '今天吃什么'), m.beats)

@@ -540,6 +540,17 @@
         : d.source === 'stub' ? '素材卡'
           : d.source === 'rules' ? '模板拼的'
             : (pending ? '还空着' : '')
+      const bjHm = (iso) => {
+        const s = String(iso || '')
+        if (/^\d{2}:\d{2}$/.test(s)) return s
+        const t = Date.parse(s)
+        if (!Number.isFinite(t)) return ''
+        const parts = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+        }).formatToParts(new Date(t))
+        const g = (type) => parts.find((p) => p.type === type)?.value || ''
+        return g('hour') + ':' + g('minute')
+      }
       const reasonZh = (why) => {
         const w = String(why || '')
         if (w === 'no_model') return '当时没有可用的写日记模型'
@@ -607,7 +618,7 @@
           ? h('div', { className: 'dshc-sub', style: { marginBottom: 8, lineHeight: 1.7 } },
             '这一天的感觉（' + d.feels.length + ' 条）',
             d.feels.slice(0, 3).map((f) => h('div', { key: f.id, style: { marginTop: 2 } },
-              '· ' + String(f.text || '') + (f.at ? '（' + String(f.at).slice(11, 16) + '）' : ''))),
+              '· ' + String(f.text || '') + (f.at ? '（' + bjHm(f.at) + '）' : ''))),
             d.feels.length > 3
               ? h('div', { style: { marginTop: 2, opacity: 0.7 } },
                 '还有 ' + (d.feels.length - 3) + ' 条，去「我最近怎么感觉」看全部')

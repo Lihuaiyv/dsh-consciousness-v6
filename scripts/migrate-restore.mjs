@@ -38,9 +38,11 @@ const src = manifest.source || {}
 
 const newUserHome = os.homedir()
 const newDshHome = opt('--dsh-home') || process.env.DSH_HOME || path.join(newUserHome, '.dsh')
-const newRepo = opt('--repo') || path.join(newUserHome, 'Desktop', 'ds', 'consciousness-v6')
-const repoLink = opt('--link') || path.join(newUserHome, 'Desktop', 'ds', 'dsh-plugin')
-const pluginsRoot = path.join(path.dirname(newRepo), 'plugins')
+// 仓库和同伴插件平级：插件目录就是仓库的上一级。
+// 不再默认到已经删掉的桌面 ds，也不再多套一层 plugins。
+const newRepo = opt('--repo') || path.join(newUserHome, 'plugins', 'dsh-consciousness-v6')
+const repoLink = opt('--link') || path.join(newUserHome, 'Desktop', 'dsh-plugin')
+const pluginsRoot = path.dirname(newRepo)
 
 console.log('搬家包：' + (manifest.createdAt || '未知时间') + '  来自 ' + (src.hostname || '?') + ' / ' + (src.user || '?'))
 console.log('  新 DSH_HOME : ' + newDshHome)
@@ -120,6 +122,23 @@ function copyDir(from, to) {
   fs.cpSync(from, to, { recursive: true, force: true })
 }
 
+// 自愈要 wscript 一个 vbs，由它无窗口拉起 boot-qq.ps1。包里常常只有 ps1。
+function ensureBootVbs(dir) {
+  const ps1 = path.join(dir, 'boot-qq.ps1')
+  const vbs = path.join(dir, 'boot-qq.vbs')
+  if (!fs.existsSync(ps1) || fs.existsSync(vbs)) return
+  const lines = [
+    "' Hidden launcher for boot-qq.ps1. Folder comes from this file.",
+    'Set sh = CreateObject("WScript.Shell")',
+    'Set fso = CreateObject("Scripting.FileSystemObject")',
+    'root = fso.GetParentFolderName(WScript.ScriptFullName)',
+    'sh.CurrentDirectory = root',
+    'sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & root & "\\boot-qq.ps1""", 0, False',
+  ]
+  fs.writeFileSync(vbs, lines.join('\r\n') + '\r\n', 'utf8')
+  console.log('  补了 boot-qq.vbs：' + vbs)
+}
+
 const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
 const isDry = flag('--dry-run')
 
@@ -130,8 +149,9 @@ if (!(await confirm())) {
   process.exit(0)
 }
 if (isDry) {
+  const rt = Array.isArray(src.runtimeDirs) ? src.runtimeDirs : []
   console.log('\n计划：解 repo → ' + newRepo)
-  console.log('     解 data → ' + newDshHome)
+  console.log('     解 data → ' + newDshHome + (rt.length ? '；其中 ' + rt.join(', ') + ' → ' + path.join(pluginsRoot, 'runtime') : ''))
   console.log('     重建 profile 路径（' + (src.dshHome || '旧 DSH_HOME') + ' → ' + newDshHome + '）')
   process.exit(0)
 }
@@ -175,19 +195,27 @@ try {
 }
 
 /* ── 2. 数据 ──────────────────────────────────────────────────────── */
-console.log('\n[2/4] 数据 → ' + newDshHome)
+// 清单里 runtimeDirs 的目录摊回 <插件目录>/runtime。没有这份清单的旧包，整包仍进 DSH_HOME。
+console.log('\n[2/4] 数据')
 const dataDir = path.join(here, 'data')
+const runtimeDirs = new Set(Array.isArray(src.runtimeDirs) ? src.runtimeDirs : [])
 if (fs.existsSync(dataDir)) {
-  // 库先单独备份，别被「目录整体改名」盖回去
-  const dbFile = path.join(newDshHome, 'consciousness', 'app.db')
-  if (fs.existsSync(dbFile)) {
-    const bak = `${dbFile}.bak-before-restore-${stamp}`
-    fs.renameSync(dbFile, bak)
-    console.log('  旧库已改名：' + bak)
+  for (const name of fs.readdirSync(dataDir)) {
+    const from = path.join(dataDir, name)
+    const to = runtimeDirs.has(name) ? path.join(pluginsRoot, 'runtime', name) : path.join(newDshHome, name)
+    if (name === 'consciousness') {
+      const dbFile = path.join(to, 'app.db')
+      if (fs.existsSync(dbFile)) {
+        const bak = `${dbFile}.bak-before-restore-${stamp}`
+        fs.renameSync(dbFile, bak)
+        console.log('  旧库已改名：' + bak)
+      }
+    }
+    fs.mkdirSync(path.dirname(to), { recursive: true })
+    fs.cpSync(from, to, { recursive: true, force: true })
+    console.log('  ' + name + ' → ' + to)
   }
-  fs.mkdirSync(newDshHome, { recursive: true })
-  fs.cpSync(dataDir, newDshHome, { recursive: true, force: true })
-  console.log('  已展开。')
+  ensureBootVbs(path.join(newDshHome, 'napcat'))
 } else {
   console.log('  包里没有 data/，跳过。')
 }
@@ -269,23 +297,49 @@ for (const profile of profileDirs) {
 
   // cordis.patch.yml：旧 DSH_HOME / 旧用户目录 / 旧插件目录
   const patchFile = path.join(dir, 'cordis.patch.yml')
-  if (rewriteFile(patchFile, (text) => replaceMany(text, [
+  const oldFfmpeg = src.ffmpegPath || ''
+  const newFfmpeg = opt('--ffmpeg') || ''
+  if (oldFfmpeg && !newFfmpeg) console.log('  ffmpeg 路径未改（要换就加 --ffmpeg <新路径>）：' + oldFfmpeg)
+  const pairs = [
+    [oldPlugins ? path.join(oldPlugins, 'runtime', 'napcat', 'boot-qq.vbs') : '', path.join(newDshHome, 'napcat', 'boot-qq.vbs')],
     [oldDsh, newDshHome],
     [oldPlugins, pluginsRoot],
     [oldUser, newUserHome],
-  ]))) rewritten++
+  ]
+  if (oldFfmpeg && newFfmpeg) pairs.push([oldFfmpeg, newFfmpeg])
+  if (rewriteFile(patchFile, (text) => replaceMany(text, pairs))) rewritten++
 }
 
-// storages 里两个会存旧路径的 json
-for (const file of ['workspace.json', 'schedule.json']) {
-  const p = path.join(newDshHome, 'storages', file)
-  if (rewriteFile(p, (text) => replaceMany(text, [
-    [oldRepo, newRepo],
-    [oldDsh, newDshHome],
-    [oldPlugins, pluginsRoot],
-    // 旧桌面的 ds 目录跟着换用户
-    [oldUser ? path.join(oldUser, 'Desktop', 'ds') : '', path.join(newUserHome, 'Desktop', 'ds')],
-  ]))) rewritten++
+// storages 里两个会存旧路径的 json。
+// 这些文件是 JSON，反斜杠会写成两个。单双两种都换，换完还能解析。
+const oldNode = src.nodeExe || ''
+const newNode = opt('--node') || ''
+if (oldNode && !newNode) console.log('  node.exe 路径未改（要换就加 --node <新路径>）：' + oldNode)
+function withJsonEscapes(pairs) {
+  const out = []
+  for (const pair of pairs) {
+    out.push(pair)
+    const from = pair[0]
+    if (!from || !String(from).includes('\\')) continue
+    out.push([String(from).replace(/\\/g, '\\\\'), String(pair[1] == null ? '' : pair[1]).replace(/\\/g, '\\\\')])
+  }
+  return out
+}
+// storages 可能在 ~/.dsh，也可能跟清单摊回了 runtime。两边有文件都改，缺的那份 rewriteFile 直接跳过。
+for (const root of [path.join(newDshHome, 'storages'), path.join(pluginsRoot, 'runtime', 'storages')]) {
+  for (const file of ['workspace.json', 'schedule.json']) {
+    const p = path.join(root, file)
+    let pairs = [
+      [oldRepo, newRepo],
+      [oldDsh, newDshHome],
+      [oldPlugins, pluginsRoot],
+      // 旧桌面的 ds 目录跟着换用户
+      [oldUser ? path.join(oldUser, 'Desktop', 'ds') : '', path.join(newUserHome, 'Desktop', 'ds')],
+    ]
+    if (file === 'schedule.json' && oldNode && newNode) pairs.push([oldNode, newNode])
+    pairs = withJsonEscapes(pairs)
+    if (rewriteFile(p, (text) => replaceMany(text, pairs))) rewritten++
+  }
 }
 console.log(`  改了 ${rewritten} 个文件（profile 配置 + workspace/schedule）`)
 

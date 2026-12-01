@@ -10,6 +10,8 @@
  * 和 selfnote 一样——要升表时只有这一个入口。
  */
 
+import { localDay } from '../db.js'
+
 const KEY = (aid) => 'heart_note.' + aid
 const NOTE_MAX_CHARS = 120
 const DEFAULT_MIN_GAP_MINUTES = 10
@@ -18,7 +20,7 @@ const DEFAULT_WAKE_EVERY_BEATS = 4
 const DEFAULT_WAKE_MAX_PER_DAY = 4
 
 function iso(at) { return new Date(at).toISOString() }
-function dayOf(at) { return new Date(at).toISOString().slice(0, 10) }
+function dayOf(at) { return localDay(new Date(at)) }
 
 function firstLine(value) {
   const s = String(value ?? '').trim()

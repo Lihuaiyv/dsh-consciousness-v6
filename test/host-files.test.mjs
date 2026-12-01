@@ -14,7 +14,8 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createFileSeam, dshHome, FILE_POINTS, breakLineOf } from '../src/host/fs.js'
+import { fileURLToPath } from 'node:url'
+import { createFileSeam, dshHome, qqBridgeDir, FILE_POINTS, breakLineOf } from '../src/host/fs.js'
 
 let pass = 0
 let fail = 0
@@ -84,6 +85,37 @@ check('没断链 → 提示词里一句都不加', breakLineOf([]) === '' && bre
   const line = breakLineOf([{ id: 'workspace', reason: '顶层不是对象' }, { id: 'qq.sessions', level: 'missing' }])
   check('有断链 → 带 id 和原因', /workspace/.test(line) && /顶层不是对象/.test(line) && /qq\.sessions/.test(line), line)
   check('有断链 → 说清要我去查', /DSH/.test(line) && /跟主人说/.test(line), line)
+}
+
+// 9) 桥的映射表：runtime 有这份目录时读那里，测试用的临时家目录不串到真机
+{
+  const explicit = path.join(home, 'custom-bridge')
+  check('qqBridgeDir 传入目录原样返回', qqBridgeDir(explicit) === explicit, qqBridgeDir(explicit))
+  let repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+  try { repo = fs.realpathSync(repo) } catch { /* 用原路径 */ }
+  const rt = path.resolve(repo, '..', 'runtime', 'qq-bridge')
+  if (fs.existsSync(rt)) {
+    check('qqBridgeDir 优先 runtime', path.resolve(qqBridgeDir()) === path.resolve(rt), qqBridgeDir())
+  } else {
+    check('没有 runtime 时回落家目录', path.resolve(qqBridgeDir()) === path.resolve(path.join(dshHome({}), 'qq-bridge')), qqBridgeDir())
+  }
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'dshc-hostfs-qq-'))
+  const tempSeam = createFileSeam({ home: temp, env: {} })
+  check('临时家目录不串到真机映射表', tempSeam.pathOf('qq.sessions') === '', tempSeam.pathOf('qq.sessions'))
+  const liveFile = path.join(rt, 'qq-sessions.json')
+  if (fs.existsSync(liveFile)) {
+    const live = createFileSeam({ env: {} })
+    const found = live.pathOf('qq.sessions')
+    check('真家目录读到 runtime 里的映射表', path.resolve(found) === path.resolve(liveFile), found)
+  }
+}
+
+// 10) 读失败要把系统报的原因带出来，不能只说「读不了」
+{
+  fs.mkdirSync(wsFile)
+  const boom = seam.read('workspace')
+  check('目录当文件读 → error', boom.ok === false && boom.level === 'error', boom)
+  check('原因里有系统报错', /EISDIR|illegal operation|EPERM/.test(String(boom.reason)), boom.reason)
 }
 
 console.log(`\n通过 ${pass} / ${pass + fail}`)

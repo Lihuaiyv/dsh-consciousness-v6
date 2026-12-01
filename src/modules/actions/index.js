@@ -4,7 +4,7 @@
  * 闸门仍是 action_ports（默认全关）：工具一直在，执行时先看对应端口开没开。
  * 这样开关只影响「能不能动手」，不影响模型知不知道有这回事。
  */
-import { now } from '../../db.js'
+import { now, localDay, localDayBounds } from '../../db.js'
 import { nid, getFlag, getParam } from '../../kernel.js'
 import { htmlToText } from './util.js'
 import { canFetch, assertSearch, fetchPage, searchPages } from '../../host/web.js'
@@ -24,6 +24,9 @@ import { submitPlan, currentMotivationTurn, latestPlan, latestPlanAny, logCheck,
 import { settleEmotion } from '../emotion_event.js'
 import { judgeClimb, judgeBlockHit } from '../intent_judge.js'
 import { judgeCausal } from '../intent_causal_judge.js'
+import { judgeTierPath, TIER_LABEL, tierRank } from '../intent_tier.js'
+import { setChainTierBucket } from '../intent.js'
+import { bucketRepresentatives, assignBucketsBatch, bucketRepsForTiers } from '../intent_bucket.js'
 import { hostChat, llmAvailable } from '../../host/llm.js'
 // 2026-11-29 补：判官那条「拿不到宿主 llm」的退路一直在用 hostComplete，却没导入，
 // 真走到那个分支会抛 ReferenceError（只在宿主流不可用时才踩到，所以一直没露）。
@@ -60,6 +63,91 @@ function logAction(db, agentId, port, request, result, status) {
 
 function textOf(v, max = 4000) {
   return String(v == null ? '' : v).slice(0, max)
+}
+
+/**
+ * plan_note 判档/判桶的总预算（2026-11-30）。
+ * 为什么要有：plan_note 的外层预算是 5 秒，但交版前要先跑两次模型判定。
+ * 真机（11-30 18:05）宿主队列正忙，判定一过 5 秒，DSH 就把整次调用判超时——
+ * 计划其实落了库，回执却丢了；人又停在 settle（条目勾完没收口），唯一出口
+ * 还是同一个慢调用，于是自己把自己锁在门外。
+ * 这里只掐「判定」这一小段：超了就跳过这一版的判定、记一条 skipped=budget，
+ * 交版照走。判定是锦上添花，交版才是人要的那件事。
+ */
+const PLAN_JUDGE_BUDGET_MS = 2500
+
+/** 给一个 promise 套预算：超时返回 { budget: true }；抛错返回 { failed: true }。都不 reject。 */
+function withBudget(promise, ms, label) {
+  return new Promise((resolve) => {
+    let done = false
+    const timer = setTimeout(() => {
+      if (done) return
+      done = true
+      resolve({ ok: false, budget: true, label, budgetMs: Math.max(200, Number(ms) || 200) })
+    }, Math.max(200, Number(ms) || 200))
+    Promise.resolve(promise).then(
+      (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v) } },
+      (e) => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        // 2026-11-30 自审：抛错与超时不是一回事，别都记成 budget。
+        resolve({ ok: false, failed: true, label, reason: String((e && e.message) || e).slice(0, 80) })
+      },
+    )
+  })
+}
+
+/**
+ * 拒收要留名字（2026-11-30）。
+ * 为什么：20:02 那个会话在 52 秒里被门退回 10 次，可台账只看得见「plan_note 调了十次」，
+ * 看不见是哪条规则在弹——只能靠人盯截图猜。这里把拒收落成 plan.reject 事件：
+ * 同一个理由在 10 分钟内连着退到第 3 次，就在回执里直接叫它换策略（改路径或 pathSkip），
+ * 别在原地重写动机。
+ */
+const PLAN_REJECT_WINDOW_MS = 10 * 60 * 1000
+const PLAN_REJECT_STREAK_HINT = 3
+
+export function recordPlanReject(db, agentId, { turnId = '', reason = '', motive = '', pathLen = 0, skip = false } = {}) {  // 2026-11-30 上线实测补刀：理由里有时用半角 ':'（如 why-echo:2），
+  // 只按全角 '：' 切会让层号混进代号，同一面墙被当成两堵墙、连退计数断掉。
+  const code = String(reason || '').split(/[：:]/)[0].slice(0, 40) || 'unknown'
+  const since = new Date(Date.now() - PLAN_REJECT_WINDOW_MS).toISOString()
+  let streak = 1
+  try {
+    const rows = db.prepare("SELECT payload FROM events WHERE agent_id=? AND type='plan.reject' AND created_at>=? ORDER BY rowid DESC LIMIT 20").all(String(agentId), since)
+    for (const row of rows) {
+      let p = {}
+      try { p = JSON.parse(row.payload) } catch { p = {} }
+      if (String(p.turnId || '') !== String(turnId || '')) continue
+      if (String(p.code || '') !== code) break
+      streak++
+    }
+  } catch { /* 数不出来就当第一次 */ }
+  try {
+    db.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(
+      'evt_r' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+      String(agentId), 'plan.reject', JSON.stringify({
+        turnId: turnId || '', code,
+        reason: String(reason || '').slice(0, 160),
+        motive: String(motive || '').slice(0, 40),
+        pathLen: Number(pathLen) || 0,
+        skip: !!skip,
+        streak,
+      }), new Date().toISOString(),
+    )
+  } catch { /* 记不下不影响拒收 */ }
+  return streak
+}
+
+/** 这一轮最近一条拒收（没有就 null）。连撞护栏用它判「是不是一字没改又交」。 */
+function lastPlanReject(db, agentId, turnId) {
+  try {
+    const row = db.prepare("SELECT payload FROM events WHERE agent_id=? AND type='plan.reject' ORDER BY rowid DESC LIMIT 1").get(String(agentId))
+    if (!row) return null
+    const p = JSON.parse(row.payload)
+    if (String(p.turnId || '') !== String(turnId || '')) return null
+    return p
+  } catch { return null }
 }
 
 // ---------------- 发消息 ----------------
@@ -241,10 +329,10 @@ export async function executeBrowse(db, agentId, args = {}, deps = {}) {  requir
 
 export async function executeResearch(db, agentId, args = {}, deps = {}) {
   requirePort(db, agentId, 'research')
-  const today = now().slice(0, 10)
+  const bounds = localDayBounds(localDay())
   let runsToday = 0
   try {
-    runsToday = Number(db.prepare('SELECT COUNT(*) n FROM research_runs WHERE agent_id=? AND created_at>=?').get(agentId, today).n || 0)
+    runsToday = Number(db.prepare('SELECT COUNT(*) n FROM research_runs WHERE agent_id=? AND created_at>=? AND created_at<?').get(agentId, bounds.start, bounds.end).n || 0)
   } catch { runsToday = 0 }
   if (runsToday >= 10) throw new Error('今天已经跑过 10 次研究了，先消化一下已有的报告')
 
@@ -769,6 +857,24 @@ export function createActionTools({ getDb, getAgentId, getAgentIdForSession, get
         if (!d || !a) return { ok: false, reason: 'no_db' }
         // 轮次号按「意识体 + 会话」存。不把会话号传进去，提交只会去找没有会话的那一格，真对话里永远是 no-turn。
         const sid = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : null
+        // 2026-11-30 22:3x：光提示不够。同一面墙连撞三次之后，形状一字没改的版本不再放行，
+        // 逼它改一样东西（路径真改写 / pathSkip 收掉 / 换台面），别再拿整轮时间换同一条错。
+        try {
+          const ctxG = currentMotivationTurn(a, sid)
+          const last = lastPlanReject(d, a, ctxG ? ctxG.turnId : '')
+          const pathLenG = Array.isArray(args && args.path) ? args.path.length : 0
+          const skipG = !!(args && String(args.pathSkip || '').trim())
+          if (last && Number(last.streak) >= PLAN_REJECT_STREAK_HINT
+            && Number(last.pathLen) === pathLenG && !!last.skip === skipG) {
+            return {
+              ok: false,
+              streak: Number(last.streak),
+              reason: 'repeat-wall：同一个理由（' + String(last.code || '') + '）已经连着退回 ' + Number(last.streak)
+                + ' 次，这一版跟上次形状一样（路径 ' + pathLenG + ' 层' + (skipG ? '、带 pathSkip' : '') + '），门不再收。'
+                + '要过就改一样东西：路径真改写，或者用 pathSkip 讲明这轮为什么挂不上；也可以换台面重开。',
+            }
+          }
+        } catch { /* 查不到就不拦 */ }
         // 2026-11-29 主人定：判官开 on 之后，被判「没升级」的那条路径要重写，不许原样再交。
         try {
           const blockedRow = d.prepare("SELECT value FROM flags WHERE key='intent.judge.block'").get()
@@ -808,6 +914,103 @@ export function createActionTools({ getDb, getAgentId, getAgentIdForSession, get
             d.prepare("DELETE FROM flags WHERE key='intent.upwalk.block'").run()
           }
         } catch { /* 读不到就不拦 */ }
+        // 2026-11-30：写路径时按档判一遍，第一处跨两档或层数不足就拒。
+        // 耗时实测：一票 376–692 ms，三票 0.8–2.0 s；plan_note 预算 5 s，一票留足余量。
+        // 参数 intent.tier：off 不判 / shadow 只记 / on 才拦。默认 shadow。
+        let tiersArr = null
+        let bucketArr = null
+        try {
+          const tc = String(getParam(d, a, 'intent.tier') || 'shadow')
+          const tp0 = Array.isArray(args && args.path) ? args.path : []
+          const texts0 = tp0.map((x) => String((x && x.text) || '').trim()).filter(Boolean)
+          // 2026-12-01：写计划时就要标层——shadow 也判（只记不拦），on 才拦。
+          // 之前改成只在 on 跑，结果 shadow 下写的时候没有层，挂树只能平着堆。
+          if (tc !== 'off' && texts0.length >= 2) {
+            const m4 = model()
+            if (m4) {
+              const hctx4 = hostDeps.getHostCtx ? hostDeps.getHostCtx() : null
+              const canHost4 = !!(hctx4 && llmAvailable(hctx4))
+              const tjStart = Date.now()
+              const tjRaw = await withBudget(judgeTierPath({
+                complete: (req) => canHost4
+                  ? hostChat(hctx4, { system: req.system, text: req.text, maxTokens: 1200, temperature: 0, reasoningEffort: 'none' })
+                  : hostComplete(d, { complete: (r2) => m4.complete(r2), block: 'chat', label: 'chat:intent-tier', timeoutMs: PLAN_JUDGE_BUDGET_MS, ...req }),
+                path: texts0,
+                repeat: 1,
+              }), PLAN_JUDGE_BUDGET_MS, 'tier')
+              // 预算到了/判定抛错就放弃这一版的判定（不是放弃交版）：tier 判不出来只当没判。
+              const tjSkipped = !!(tjRaw && (tjRaw.budget || tjRaw.failed))
+              const tj = tjSkipped ? null : tjRaw
+              // shadow 只记账。档数组传进落树后，写版模式会按档拒收，等于把 shadow 当成 on。
+              if (tc === 'on' && tj && tj.ok && Array.isArray(tj.tiers) && tj.tiers.length === texts0.length) tiersArr = [...tj.tiers].reverse()
+              if (tj && tj.ok && (tj.stoppedAt != null || tj.tooShort) && tc === 'on') {
+                const h = tj.stoppedAt != null ? tj.hops[tj.stoppedAt - 1] : null
+                const why = tj.tooShort
+                  ? ('这条链只有 ' + texts0.length + ' 层，中间缺一层')
+                  : ('第 ' + tj.stoppedAt + ' 跳从' + (TIER_LABEL[h.from] || h.from) + '直接跳到' + (TIER_LABEL[h.to] || h.to) + '，跨 ' + h.gap + ' 档')
+                return { ok: false, reason: 'tier-jump：' + why + '。把中间那层写出来再交。' }
+              }
+              try {
+                d.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(
+                  'evt_t' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                  String(a), 'intent.tier', JSON.stringify({
+                    mode: tc, repeat: 1,
+                    ok: !!(tj && tj.ok),
+                    // skipped=budget：判定没在预算内回来；skipped=error：判定抛错。两种都不判、照交（2026-11-30）
+                    skipped: tj ? null : (tjRaw && tjRaw.failed ? 'error' : 'budget'),
+                    skipReason: (tjRaw && tjRaw.reason) || '',
+                    budgetMs: PLAN_JUDGE_BUDGET_MS,
+                    ms: Date.now() - tjStart,
+                    stoppedAt: (tj && tj.stoppedAt != null) ? tj.stoppedAt : null,
+                    tooShort: !!(tj && tj.tooShort),
+                    tiers: (tj && tj.tiers) || [],
+                  }), new Date().toISOString(),
+                )
+              } catch { /* 记账失败不影响交版 */ }
+              // 2026-11-30：判桶跟着判档一起做——整条链一次问完（单句问太慢，五段就五秒）。
+              // 桶代表只从同一档的节点里挑，跨档不归桶。
+              // 判档已经超预算时不再接着判桶：两个慢调用叠起来正是真机超时的成因。
+              try {
+                if (tj) {
+                  const rows = d.prepare(`SELECT id,text,hits,bucket_id,tier,anchor FROM ${'intent'} WHERE agent_id=? AND status='active' ORDER BY COALESCE(hits,0) DESC, id LIMIT 400`).all(String(a))
+                  // 2026-11-30：判桶代表只从「同一档」里挑（设计原话）。档未知的旧节点仍可参与，
+                  // 不然历史节点全是 null 时会过滤成全空、每条都开新桶。
+                  const tiersNear = Array.isArray(tiersArr) ? [...tiersArr].reverse() : []
+                  const reps = bucketRepsForTiers(
+                    bucketRepresentatives(rows.map((r) => ({ id: r.id, text: r.text, hits: r.hits, bucketId: r.bucket_id, tier: r.tier, anchor: r.anchor }))),
+                    tiersNear,
+                    { limit: 12 },
+                  )
+                  const left = Math.max(400, PLAN_JUDGE_BUDGET_MS - (Date.now() - tjStart))
+                  const bmRaw = await withBudget(assignBucketsBatch({
+                    texts: texts0,
+                    reps,
+                    complete: (req) => canHost4
+                      ? hostChat(hctx4, { system: req.system, text: req.text, maxTokens: 1200, temperature: 0, reasoningEffort: 'low' })
+                      : hostComplete(d, { complete: (r2) => m4.complete(r2), block: 'chat', label: 'chat:intent-bucket', timeoutMs: PLAN_JUDGE_BUDGET_MS, ...req }),
+                  }), left, 'bucket')
+                  const bmSkip = (bmRaw && bmRaw.budget) ? 'budget' : (bmRaw && bmRaw.failed) ? 'error' : ''
+                  const bm = bmSkip ? { ok: false, matches: [], skipped: bmSkip } : (bmRaw || { ok: false, matches: [] })
+                  if (bm.skipped) {
+                    try {
+                      d.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(
+                        'evt_b' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                        String(a), 'intent.bucket', JSON.stringify({ reps: reps.length, skipped: bmSkip, skipReason: (bmRaw && bmRaw.reason) || '', budgetMs: left }), new Date().toISOString(),
+                      )
+                    } catch { /* 记账失败不影响交版 */ }
+                  }
+                  if (bm.ok) {
+                    bucketArr = bm.matches.map((x) => x.bucketId || null)
+                    d.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(
+                      'evt_b' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                      String(a), 'intent.bucket', JSON.stringify({ reps: reps.length, matches: bm.matches.map((x) => ({ t: String(x.text).slice(0, 20), b: x.bucketId, isNew: x.isNew })) }), new Date().toISOString(),
+                    )
+                  }
+                }
+              } catch { /* 判桶失败不影响交版 */ }
+            }
+          }
+        } catch { /* 判档失败不拦 */ }
         const r = await submitPlan(d, a, {
           sessionId: sid,
           motive: args && args.motive,
@@ -818,6 +1021,8 @@ export function createActionTools({ getDb, getAgentId, getAgentIdForSession, get
           line: args && args.line,
           rel: args && args.rel,
           path: args && args.path,
+          tiers: tiersArr,
+          buckets: bucketArr,
           pathSkip: args && args.pathSkip,
           carryMode: String(getParam(d, a, 'intent.carry') || 'off'),
           landMode: String(getParam(d, a, 'intent.land.mode') || 'close'),
@@ -825,6 +1030,153 @@ export function createActionTools({ getDb, getAgentId, getAgentIdForSession, get
           enforcePath: true,
           close: !!(args && args.close),
         })
+        // 2026-11-30：判定慢/跳过时，落树先成、档后补（不 await，不挡回执）。
+        // 真库实测判档 33/40 条 skipped=budget，档一空判桶也不跑，节点就光着；
+        // 这里补一次，成功就沿主父上溯写 tier，失败只记一条事件、不吵。
+        try {
+          if (r && r.ok && r.lineId) {
+            const pathTexts = (Array.isArray(args && args.path) ? args.path : []).map((x) => String((x && x.text) || '').trim()).filter(Boolean)
+            const m6 = model()
+            if (pathTexts.length >= 2 && m6) {
+              const hctx6 = hostDeps.getHostCtx ? hostDeps.getHostCtx() : null
+              const canHost6 = !!(hctx6 && llmAvailable(hctx6))
+              void (async () => {
+                try {
+                  // 2026-11-30：探针——先记一条「后补块进来了」，再到判档判桶。
+                  // 有 enter 没结果 = 块内抛错；没 enter = 块压根没进（条件或加载）。
+                  try {
+                    d.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(
+                      'evt_bf' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                      String(a), 'intent.backfill.enter',
+                      JSON.stringify({ lineId: r.lineId, tiers: Array.isArray(tiersArr) ? tiersArr.length : null, buckets: Array.isArray(bucketArr) ? bucketArr.length : null }),
+                      new Date().toISOString(),
+                    )
+                  } catch { /* 探针失败不影响 */ }
+                  const runTier = () => judgeTierPath({
+                    complete: (req) => canHost6
+                      ? hostChat(hctx6, { system: req.system, text: req.text, maxTokens: 1200, temperature: 0, reasoningEffort: 'none' })
+                      : hostComplete(d, { complete: (r2) => m6.complete(r2), block: 'chat', label: 'chat:intent-tier', timeoutMs: 20000, ...req }),
+                    path: pathTexts,
+                    repeat: 1,
+                  })
+                  const evtTb = 'evt_tb' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6)
+                  let tj2 = await runTier()
+                  let okTier = !!(tj2 && tj2.ok && Array.isArray(tj2.tiers) && tj2.tiers.length === pathTexts.length)
+                  if (!okTier) {
+                    // 失败先留痕，再隔 1.5 秒重试一次（宿主槽被长调用占住时，等一等常能等到）
+                    try {
+                      d.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(evtTb, String(a), 'intent.tier.backfill', JSON.stringify({ lineId: r.lineId, skipped: 'retry-1' }), new Date().toISOString())
+                    } catch { /* 记账失败不影响 */ }
+                    await new Promise((res) => setTimeout(res, 1500))
+                    tj2 = await runTier()
+                    okTier = !!(tj2 && tj2.ok && Array.isArray(tj2.tiers) && tj2.tiers.length === pathTexts.length)
+                  }
+                  if (okTier) {
+                    // 2026-11-30：写档前校验顺序——近→远只能往上（物理→心理→伦理）。
+                    // backfill 不走 landPathCore 的档检查，判档偶尔回头（心理→物理→心理）会照写，这里拦住只记事件。
+                    let orderOk = true
+                    for (let k = 1; k < tj2.tiers.length; k++) {
+                      const lo = tierRank(tj2.tiers[k - 1])
+                      const up = tierRank(tj2.tiers[k])
+                      if (Number.isFinite(lo) && Number.isFinite(up) && (up < lo || up - lo > 1)) { orderOk = false; break }
+                    }
+                    if (!orderOk) {
+                      try {
+                        d.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(evtTb, String(a), 'intent.tier.backfill', JSON.stringify({ lineId: r.lineId, skipped: 'tier-order', tiers: tj2.tiers }), new Date().toISOString())
+                      } catch { /* 记账失败不影响 */ }
+                    } else {
+                      // unknown 不写：判档没判出来的那段保持空，别把它当一档写进节点。
+                      const tiersClean = tj2.tiers.map((t) => (String(t) === 'unknown' ? null : t))
+                      const upd = setChainTierBucket(d, a, r.lineId, { tiers: [...tiersClean].reverse() })
+                      try {
+                        d.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(evtTb, String(a), 'intent.tier.backfill', JSON.stringify({ lineId: r.lineId, tiers: tj2.tiers, nodes: upd.nodes, updated: upd.updated }), new Date().toISOString())
+                      } catch { /* 记账失败不影响 */ }
+                    }
+                  } else {
+                    try {
+                      d.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(evtTb, String(a), 'intent.tier.backfill', JSON.stringify({ lineId: r.lineId, skipped: 'retry-failed' }), new Date().toISOString())
+                    } catch { /* 记账失败不影响 */ }
+                  }
+                } catch { /* 后台补档失败不吵 */ }
+              })()
+            }
+          }
+        } catch { /* 补档入口失败不影响交版 */ }
+        // 2026-11-30：判桶也后补——判档先吃掉 2.5 秒时，判桶常被整段跳过（真库 26/40 skipped），
+        // 归桶结果根本没有机会产生。这里落树之后单独再判一次，不蹭判档的剩余预算。
+        try {
+          const needB = r && r.ok && r.lineId && (!Array.isArray(bucketArr) || !bucketArr.length || bucketArr.every((x) => !x))
+          if (needB) {
+            const pathTextsB = (Array.isArray(args && args.path) ? args.path : []).map((x) => String((x && x.text) || '').trim()).filter(Boolean)
+            const m7 = model()
+            if (pathTextsB.length >= 2 && m7) {
+              const hctx7 = hostDeps.getHostCtx ? hostDeps.getHostCtx() : null
+              const canHost7 = !!(hctx7 && llmAvailable(hctx7))
+              void (async () => {
+                try {
+                  const rowsB = d.prepare(`SELECT id,text,hits,bucket_id,tier,anchor FROM ${'intent'} WHERE agent_id=? AND status='active' ORDER BY COALESCE(hits,0) DESC, id LIMIT 400`).all(String(a))
+                  const tiersNearB = Array.isArray(tiersArr) ? [...tiersArr].reverse() : []
+                  const repsB = bucketRepsForTiers(
+                    bucketRepresentatives(rowsB.map((x) => ({ id: x.id, text: x.text, hits: x.hits, bucketId: x.bucket_id, tier: x.tier, anchor: x.anchor }))),
+                    tiersNearB,
+                    { limit: 12 },
+                  )
+                  const bm2 = await assignBucketsBatch({
+                    texts: pathTextsB,
+                    reps: repsB,
+                    complete: (req) => canHost7
+                      ? hostChat(hctx7, { system: req.system, text: req.text, maxTokens: 1200, temperature: 0, reasoningEffort: 'low' })
+                      : hostComplete(d, { complete: (r2) => m7.complete(r2), block: 'chat', label: 'chat:intent-bucket', timeoutMs: 20000, ...req }),
+                  })
+                  const evt = 'evt_bb' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6)
+                  if (bm2 && bm2.ok) {
+                    const bArr = bm2.matches.map((x) => x.bucketId || null)
+                    const updB = setChainTierBucket(d, a, r.lineId, { buckets: [...bArr].reverse() })
+                    try {
+                      d.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(evt, String(a), 'intent.bucket.backfill', JSON.stringify({ lineId: r.lineId, buckets: bArr, updated: updB.updated }), new Date().toISOString())
+                    } catch { /* 记账失败不影响 */ }
+                  } else {
+                    try {
+                      d.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(evt, String(a), 'intent.bucket.backfill', JSON.stringify({ lineId: r.lineId, skipped: (bm2 && (bm2.reason || bm2.skipped)) || 'no-result' }), new Date().toISOString())
+                    } catch { /* 记账失败不影响 */ }
+                  }
+                } catch (e) {
+                  // 静默失败看不见：把错误记成一条事件，下次重载后能直接看出后补桶断在哪。
+                  try {
+                    d.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(
+                      'evt_bb' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                      String(a), 'intent.bucket.backfill',
+                      JSON.stringify({ lineId: r.lineId, error: String((e && e.message) || e).slice(0, 160) }),
+                      new Date().toISOString(),
+                    )
+                  } catch { /* 记账失败不影响 */ }
+                }
+              })()
+            }
+          }
+        } catch { /* 补桶入口失败不影响交版 */ }
+        // 2026-11-30：拒收留名字 + 连退三次叫它换策略（见上面 recordPlanReject 的注释）。
+        if (r && r.ok === false) {
+          try {
+            const ctxR = currentMotivationTurn(a, sid)
+            const streak = recordPlanReject(d, a, {
+              turnId: ctxR ? ctxR.turnId : '',
+              reason: r.reason,
+              motive: args && args.motive,
+              pathLen: Array.isArray(args && args.path) ? args.path.length : 0,
+              skip: !!(args && String(args.pathSkip || '').trim()),
+            })
+            if (streak >= PLAN_REJECT_STREAK_HINT) {
+              return {
+                ...r,
+                streak,
+                reason: String(r.reason || '')
+                  + '（同一个理由连着退回 ' + streak + ' 次：别再只改动机——被点名的路径要真改写；'
+                  + '这一步说不清就先用 pathSkip 讲明为什么挂不上，别在门口原地打转。）',
+              }
+            }
+          } catch { /* 记账失败不影响拒收 */ }
+        }
         // 判官结论要落回这一版自己那一行（按时间配对会闪一下就丢）。
         let planRowId = null
         let planId = null

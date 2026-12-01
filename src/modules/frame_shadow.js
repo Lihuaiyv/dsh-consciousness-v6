@@ -383,9 +383,12 @@ function linksStep(ctx, raw) {
   const n = ctx.sents.length
   const links = {}
   const put = (i, p) => {
-    i = Number(i); p = Number(p) || 0
-    if (!i || i < 1 || i > n || p === i) return
-    links[i] = Math.min(Math.max(p, 0), n)
+    i = Number(i)
+    p = Number(p) || 0
+    if (!Number.isInteger(i) || i < 1 || i > n) return
+    // 只能接前面的句子。指到自己、指到后面、指到范围外，都当成接不上。
+    if (!Number.isInteger(p) || p < 1 || p >= i) return
+    links[i] = p
   }
   if (src && typeof src === 'object' && !Array.isArray(src)) {
     for (const [k, v] of Object.entries(src)) put(String(k).replace(/[^0-9]/g, ''), v)

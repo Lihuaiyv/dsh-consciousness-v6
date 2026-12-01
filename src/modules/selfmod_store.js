@@ -2,7 +2,7 @@
  * selfmod 域存储原语：供 selfmod / drive 写入收件与变更，避免 drive↔selfmod 环依赖。
  * 表白名单归属 selfmod。
  */
-import { now } from '../db.js'
+import { now, localDayBounds } from '../db.js'
 import { nid } from '../kernel.js'
 
 export function createInboxItem(db, aid, { lane, refId, title, detail = '', priority = 3, ttlDays = 1, expiresAt = null }) {
@@ -26,7 +26,13 @@ export function recordSystemChange(db, aid, field, before = null, after = null) 
 }
 
 export function countChangesOnDay(db, aid, dayPrefix) {
-  return db.prepare('SELECT COUNT(*) n FROM changes WHERE agent_id=? AND applied_at LIKE ?').get(aid, dayPrefix + '%').n
+  const day = String(dayPrefix || '')
+  // 传入的是本地日。applied_at 存的是 UTC，不能用日期前缀去对。
+  if (/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    const { start, end } = localDayBounds(day)
+    return db.prepare('SELECT COUNT(*) n FROM changes WHERE agent_id=? AND applied_at>=? AND applied_at<?').get(aid, start, end).n
+  }
+  return db.prepare('SELECT COUNT(*) n FROM changes WHERE agent_id=? AND applied_at LIKE ?').get(aid, day + '%').n
 }
 
 export function hasRecentFieldChange(db, aid, field, sinceIso) {

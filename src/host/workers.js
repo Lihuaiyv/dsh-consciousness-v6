@@ -18,7 +18,7 @@ import { startWeChatTyping } from '../modules/wechat_typing.js'
 import { defaultAgentId } from '../modules/conversations.js'
 import { tickExtraction, tickExtractionMerged } from '../modules/extract_queue.js'
 import { runNightly, dueDiaryDays, hasDiaryMaterial } from '../modules/nightly.js'
-import { nightlySweep } from '../modules/intent.js'
+import { nightlySweep, sweepMerges, judgeSweepMerges } from '../modules/intent.js'
 import { repairPending, repairOldDiaries, defaultDiaryChat } from '../modules/diary.js'
 import { getFlag, setFlag, model } from '../kernel.js'
 import { localDay } from '../db.js'
@@ -154,6 +154,30 @@ export function createWorkers(deps) {
           if (String(getParam(d, aid, 'intent.nightly') || 'off') === 'on') {
             const sw = nightlySweep(d, aid, { days: 14 })
             __probe('intent-nightly(' + reason + ') aid=' + aid.slice(0, 8) + ' dormant=' + sw.dormant + ' orphans=' + sw.orphans + ' candidates=' + (sw.candidates || []).length + ' cycles=' + sw.cycles)
+            // 2026-11-30：夜间顺带清同父重复柱子（原来只有落树命中才合，历史柱没人收）。
+            // 只动 main 边 + status，不删行；清单在 intent.merge.fold 事件里可撤。
+            const mg = sweepMerges(d, aid, { threshold: 0.7 })
+            __probe('intent-nightly-merge aid=' + aid.slice(0, 8) + ' groups=' + mg.groups + ' merged=' + mg.merged.length + ' skipped=' + mg.skipped)
+            // 2026-12-01：字面合不动的「同义不同字」，送模型判一句是不是同一件事；判不动就当没合，不影响夜里别的活。
+            try {
+              const jm = await judgeSweepMerges(d, aid, {
+                judge: async (ta, tb) => {
+                  const r = await model.complete({
+                    system: '你是动机库的合并判官。只判两句话是不是同一件事（同义不同字也算同一件），不判对错。只回 JSON。',
+                    text: 'A：' + ta + '\nB：' + tb + '\n这两句是不是同一件事？只回 {"same":true} 或 {"same":false}',
+                    maxTokens: 300,
+                    temperature: 0,
+                    reasoningEffort: 'low',
+                    label: 'nightly:merge-judge',
+                  })
+                  const t = String((r && r.text) || '')
+                  const m = t.match(/\{[\s\S]*?\}/)
+                  try { return { same: !!JSON.parse(m ? m[0] : t).same } } catch { return null }
+                },
+                limit: 20,
+              })
+              __probe('intent-nightly-merge-judge pairs=' + jm.pairs + ' same=' + jm.same + ' merged=' + jm.merged.length)
+            } catch { /* 判不动不影响 */ }
           }
         } catch (e) { __probe('intent-nightly-err:' + (e && e.message)) }
         const days = dueDiaryDays(d, aid, { hour: DIARY_HOUR, backfillDays: DIARY_BACKFILL_DAYS })

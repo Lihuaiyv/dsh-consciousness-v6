@@ -20,7 +20,7 @@ export function dshHome() {
 /**
  * 找桥接插件的会话映射表（qq-sessions.json）。
  * 路径候选、以及「一个都没找到」的记账，都在 host/fs.js 里；这里只问它。
- * 桥接默认写在 ~/.dsh/qq-bridge/，也兼容当前目录和库目录（历史位置）。
+ * 桥的工作目录在 runtime/qq-bridge（在的话），也兼容家目录、当前目录和库目录。
  */
 export function findQQSessionsFile() {
   return defaultFileSeam().pathOf('qq.sessions')

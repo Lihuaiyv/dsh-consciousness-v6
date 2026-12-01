@@ -364,6 +364,10 @@ export const PARAMS = {
   'intent.climb': ['C4', 'shadow'],
   // 上推判官（2026-11-29）：off 不判 / shadow 只记账 / on 以后才拦。
   'intent.judge': ['C4', 'shadow'],
+  // 写版时的判档总闸（2026-11-30）：off 不判 / shadow 只记账 / on 跨两档才拦。
+  // 必须登记：之前只在库里有值、没进目录，getParam 读成 undefined → 永远吃默认 shadow，
+  // 主人把它关成 off 也关不掉，判档照样在交版前跑满几秒（真机 5 秒超时的根子之一）。
+  'intent.tier': ['C4', 'shadow'],
   // 判官的三个旋钮（2026-11-29）：必须登记，getParam 只认登记过的键——
   // 之前只写进库里没登记，读出来是 undefined，档位一直悄悄用默认 high。
   'intent.judge.effort': ['C4', 'low'],

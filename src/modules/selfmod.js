@@ -1,4 +1,4 @@
-import { now } from '../db.js'
+import { now, localDay } from '../db.js'
 import { composeRulesReply } from '../model.js'
 import { has as algoHas, setBinding, resolveVersion, run as runAlgo } from '../algo/index.js'
 import { err, nid, agent, active, event, chars, PARAMS, getParam, getAllParams, writeParam } from '../kernel.js'
@@ -112,7 +112,7 @@ export function runGates(db, aid, body) {
     const tokenKey = String(cls || '').toLowerCase() // C3 → c3
     const tokens = refillTokens(db, aid)
     const unlocked = getUnlocked(db, aid)
-    const today = now().slice(0, 10)
+    const today = localDay()
     const declared = declaredClass(body)
     if (declared && declared !== cls) {
       gates[gates.length - 1] = { gate: 'G3', result: 'block', code: 'CLASS', reason: `该字段登记为 ${declared}，不能按 ${cls} 提交` }
@@ -489,7 +489,7 @@ export function approve(db, pid, role) {
 
   // 批准时复查：创建到批准之间世界可能变了
   {
-    const today = now().slice(0, 10)
+    const today = localDay()
     if (Number(countChangesOnDay(db, p.agent_id, today)) >= 1) err(409, 'BUDGET', '今天已经改过一次，不能再批（每日上限 1）')
     let drift = false
     if (p.target && p.field && PARAMS[p.field]) {
