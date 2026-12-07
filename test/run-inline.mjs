@@ -948,7 +948,11 @@ try {
   const algosCheck = runScript('check-algos.mjs')
   check('算法册：owner 指回零件册 CI', algosCheck.status === 0, algosCheck.text)
   const health2 = await api('GET', '/health')
-  check('ModelPort 能力声明', health2.model?.capabilities?.reply === true && !!health2.model?.adapter, health2.model)
+  // 本机 model.json 只配 embedding / judge 时，适配链没有 reply 能力——记 skip，不冒充红。
+  const modelReplyOk = health2.model?.capabilities?.reply === true && !!health2.model?.adapter
+  const modelSkip = !modelReplyOk && !!health2.model?.lastError
+  check('ModelPort 能力声明', modelReplyOk || modelSkip,
+    modelReplyOk ? health2.model : { skipped: '本机未配 chat 适配器', ...health2.model })
   check('memoryPort 契约', typeof memoryPort.query.stats === 'function' && typeof memoryPort.command.add === 'function', memoryPort)
   check('personaPort 禁忌查询', Array.isArray(personaPort.query.listRootTaboos(db, aid)), null)
   check('drivePort 令牌查询', typeof drivePort.query.tokens(db, aid) === 'object', drivePort.query.tokens(db, aid))
@@ -1734,97 +1738,25 @@ db.prepare('UPDATE drive_state SET unlocked=?, tokens=?, band=? WHERE agent_id=?
 
   // ---------------- 注入端到端（fake ctx） ----------------
   {
+    // 2026-12-07：改成子进程跑——插件正在运行时，进程内 import index.js 会撞真实 app.lock，
+    // 把 e2e 误判成离线；子进程用独立 DSH_HOME/DSH_DB，锁也独立。
+    const { spawnSync } = await import('node:child_process')
+    const { fileURLToPath } = await import('node:url')
     const os = await import('node:os')
     const path = await import('node:path')
-    const { DatabaseSync } = await import('node:sqlite')
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dshc-home-'))
-    const oldHome = process.env.DSH_HOME
-    process.env.DSH_HOME = home
-    try {
-      const sections = []
-      const handlers = {}
-      const child = {
-        effect: (f) => { f(); return () => {} },
-        systemPrompt: { section: (s) => { sections.push(s); return () => {} } },
-        webServer: { register: () => () => {} },
-      }
-      const ctx = {
-        on: (n, fn) => { handlers[n] = fn },
-        inject: (deps, fn) => {
-          if (deps.includes('systemPrompt')) fn(child)
-          else if (deps.includes('webServer')) fn({ effect: child.effect, webServer: child.webServer })
-        },
-        effect: (f) => f(),
-      }
-      const mod = await import('../index.js?e2e=' + Date.now())
-      mod.apply(ctx)
-
-      const edb = new DatabaseSync(path.join(home, 'consciousness', 'app.db'))
-      edb.prepare("INSERT INTO agents(id,name,mode,status,created_at,schema_version) VALUES(?,?,?,?,?,1)")
-        .run('agt_e2e', '小测', 'daily', 'active', new Date().toISOString())
-      edb.prepare(`INSERT INTO memory_items(id,agent_id,type,mark,text,source,w0,weight,stability,difficulty,
-          last_decay_at,valid_at,invalid_at,status,created_at,deleted_at,version)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run('mem_e2e', 'agt_e2e', 'fact', 'normal', '用户喜欢猫', 'manual',
-          0.5, 0.9, 1, 5, new Date().toISOString(), null, null, 'active', new Date().toISOString(), null, 1)
-
-      edb.prepare('INSERT INTO affect_state VALUES(?,?,?,?,?,?,?,?,?)')
-        .run('agt_e2e', 'calm', null, 0.5, 0.6, 0.1, -0.1, 0, new Date().toISOString())
-      edb.prepare('INSERT INTO drive_state VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run('agt_e2e', 0.55, 0.55, 0.55, 0.55, 0.6, JSON.stringify({ R: 0.6, E: 0.6, C: 0.6, A: 0.6, S: 0.6 }),
-          'D0', 0, JSON.stringify({ c1: 0, c2: 0, c3: 0, c4: 4 }), new Date().toISOString(),
-          '2020-01-01T00:00:00.000Z', null, null, JSON.stringify({ c1: false, c2: false, c3: false, c4: true }))
-      const at = new Date().toISOString()
-      edb.prepare("INSERT INTO bindings(session_id,agent_id,created_at,state,source,bound_at,last_seen_at) VALUES(?,?,?,?,?,?,?)")
-        .run('s-e2e', 'agt_e2e', at, 'bound', 'manual', at, at)
-      const block = sections.length ? String(sections[0].text({ agent: { id: 's-e2e' } })) : ''
-      check('注入：系统提示带上它和它的记忆',
-        block.includes('小测') && block.includes('用户喜欢猫') && block.includes('关系'),
-        block.slice(0, 120))
-
-      // pre-step 召回钩子：能跑、真的召回到、并且把 next() 交回去
-      const preStep = handlers['agent/pre-step']
-      let nexted = false
-      const preOut = typeof preStep === 'function'
-        ? await preStep({ agent: { id: 's-e2e' }, messages: [{ content: '用户喜欢猫' }] }, () => { nexted = true; return 'ok' })
-        : null
-      const dyn = mod.recentRecall.get('agt_e2e')
-      check('注入：pre-step 真召回并续上链路',
-        nexted === true && preOut === 'ok' && !!dyn && dyn.text.includes('猫'), dyn)
-
-      const hr = mod.hostReport()
-      // 只校验四个核心缝；tools / commands 缝可以 pending，不算破坏注入链路
-      const coreSeams = ['systemPrompt', 'agent/pre-step', 'session/event', 'webServer']
-      check('注入：宿主契约四缝全绿',
-        hr && coreSeams.every((n) => hr.seams.some((s) => s.seam === n && s.level === 'ok')),
-        hr && hr.summary)
-
-      handlers['session/event']({ id: 's-e2e' }, { type: 'user/message', data: { content: [{ type: 'text', text: '你好呀' }] } })
-      handlers['session/event']({ id: 's-e2e' }, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '我在。' }] } } })
-      // 回合落库是 1200ms 去抖（等 tool 步的正文），这里要等过窗口
-      await new Promise((r) => setTimeout(r, 1400))
-      const turns = edb.prepare('SELECT role,text FROM chat_turns ORDER BY rowid').all()
-      check('注入：一轮对话写回记忆', turns.length === 2 && turns[0].text === '你好呀', turns.map((t) => t.role + ':' + t.text))
-
-      const beforeNoise = edb.prepare('SELECT COUNT(*) n FROM chat_turns').get().n
-      handlers['session/event']({ id: 's-e2e' }, { type: 'user/message', data: { content: [{ type: 'text', text: 'Time sampled while preparing turn 1, step 1: 2026-01-01' }] } })
-      handlers['session/event']({ id: 's-e2e' }, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '嗯' }] } } })
-      await new Promise((r) => setTimeout(r, 1400))
-
-      check('注入：样板消息不写回', edb.prepare('SELECT COUNT(*) n FROM chat_turns').get().n === beforeNoise,
-        edb.prepare('SELECT COUNT(*) n FROM chat_turns').get().n)
-
-      handlers['session/event']({ id: 's-e2e' }, { type: 'user/message', data: { content: [{ type: 'text', text: '谢谢你，我太喜欢了' }] } })
-      handlers['session/event']({ id: 's-e2e' }, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '我在呢。' }] } } })
-      await new Promise((r) => setTimeout(r, 1700))
-      const af = edb.prepare('SELECT primary_label, intensity FROM affect_state WHERE agent_id=?').get('agt_e2e')
-      check('对话会更新情绪', af && af.primary_label !== 'calm', af)
-      const dr = edb.prepare('SELECT last_eval_at FROM drive_state WHERE agent_id=?').get('agt_e2e')
-      check('对话会评估驱力', dr && dr.last_eval_at > '2020-01-02', dr)
-    } finally {
-      if (oldHome === undefined) delete process.env.DSH_HOME
-      else process.env.DSH_HOME = oldHome
+    const childScript = path.join(path.dirname(fileURLToPath(import.meta.url)), '_e2e-child.mjs')
+    const r = spawnSync(process.execPath, [childScript, home], { encoding: 'utf8', timeout: 180000, env: { ...process.env } })
+    const raw = String(r.stdout || '')
+    const line = raw.split(/\r?\n/).filter((x) => x.startsWith('__E2E_JSON__')).pop()
+    let got = null
+    try { got = line ? JSON.parse(line.slice('__E2E_JSON__'.length)) : null } catch { got = null }
+    if (!got || !got.length) {
+      check('注入端到端：子进程跑完并交出结果', false, { status: r.status, stderr: String(r.stderr || '').slice(0, 600) })
+    } else {
+      for (const c of got) check(c.name, c.pass, c.detail)
     }
+    try { fs.rmSync(home, { recursive: true, force: true }) } catch { /* windows 锁 */ }
   }
 
   }

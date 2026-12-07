@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { ensureSangguanSchema } from './modules/sangguan/schema.js'
 import { ensureMotivationSchema } from './modules/motivation.js'
 import { ensureIntentSchema } from './modules/intent.js'
+import { ensureMotiveTreeSchema } from './modules/motive_tree.js'
 import { RECOVERED_TABLES, RECOVERED_REST } from './schema_recovered.js'
 
 const SCHEMA = `
@@ -1032,6 +1033,12 @@ try { db.exec('CREATE INDEX IF NOT EXISTS idx_event_agent ON events(agent_id, cr
     ensureIntentSchema(db)
   } catch (e) {
     console.warn('[intent] 建表跳过：', e && e.message)
+  }
+  // 动机树（主干/枝/叶/块）：2026-12-06 先立框架，只建表 + 写八根主干，不参与任何判断。
+  try {
+    ensureMotiveTreeSchema(db)
+  } catch (e) {
+    console.warn('[motive_tree] 建表跳过：', e && e.message)
   }
   // 一次性迁移：0~1 的 mood → -1~1 的 slow / total（已有记录不覆盖）
   try {

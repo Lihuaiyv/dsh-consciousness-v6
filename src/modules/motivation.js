@@ -840,6 +840,9 @@ function serializePath(arr) {
     if (why) o.why = why.slice(0, 60)
     const bid = String((s && (s.bucketId || s.bucket_id)) || '').trim()
     if (bid) o.bucketId = bid
+    // 2026-12-02：判好的档跟草稿一起存——land.mode=close 时挂树在收口，收口读草稿，不存就丢档。
+    const tr = String((s && s.tier) || '').trim()
+    if (tr) o.tier = tr.slice(0, 16)
     return o
   }))
 }
@@ -867,6 +870,8 @@ function latestPathDraft(db, agentId, { turnId = null } = {}) {
         if (why) seg.why = why
         const bid = String((s && (s.bucketId || s.bucket_id)) || '').trim()
         if (bid) seg.bucketId = bid
+        const tr = String((s && s.tier) || '').trim()
+        if (tr) seg.tier = tr
         return seg
       }),
       fromSeq: row.seq,
@@ -874,7 +879,7 @@ function latestPathDraft(db, agentId, { turnId = null } = {}) {
   } catch { return { path: [], fromSeq: null } }
 }
 
-export function submitPlan(db, agentId, { sessionId = null, motive = '', source = '', items = null, deferred = null, note = '', close = false, line = '', rel = '', path = null, tiers = null, buckets = null, pathSkip = '', enforcePath = false, carryMode = 'off', landMode = 'write', climbMode = 'off', system = false } = {}) {
+export function submitPlan(db, agentId, { sessionId = null, motive = '', source = '', items = null, deferred = null, note = '', close = false, line = '', rel = '', path = null, tiers = null, buckets = null, pathSkip = '', enforcePath = false, carryMode = 'off', landMode = 'write', climbMode = 'off', stageMode = 'off', system = false } = {}) {
   // 内存拿不到（重载 / steer 步没走 preStep）时读库兜底，别让这一轮直接 no-turn 锁死。
   const ctx = currentMotivationTurn(agentId, sessionId) || motivationTurnFallback(db, agentId)
   if (!ctx) return { ok: false, reason: 'no-turn' }
@@ -1043,7 +1048,7 @@ export function submitPlan(db, agentId, { sessionId = null, motive = '', source 
   // 动机库（P0 影子）：line 只写不读。接旧 / 立新 / none；立新必须带 rel，否则整版拒收。
   // 2026-11-26：path 和 close 共用同一套校验；不合格整版拒收，报告第几段，不再静默截断。
   if (Array.isArray(effPath) && effPath.length) {
-    const pv = verifyPath(effPath, { db, aid: agentId, climb: climbNow, unlocked: climbGate.unlocked })
+    const pv = verifyPath(effPath, { db, aid: agentId, climb: climbNow, unlocked: climbGate.unlocked, stage: String(stageMode) === 'on' })
     if (!pv.ok) return { ok: false, reason: pv.reason }
     // 往上推影子（climb=shadow）：照旧收，但记下「这一版没有承认终极」——先看数字再决定拦不拦。
     if (climbNow === 'shadow') {
@@ -1059,7 +1064,8 @@ export function submitPlan(db, agentId, { sessionId = null, motive = '', source 
     }
     // 2026-11-27 主人：一轮只写一句 new，就是又长一根柱子——往上推才算数。
     // 写版和收口都拦：要么写两段（这一跳 + 上一层），要么用 carry 接一条旧线。
-    if (effPath.length === 1 && String((effPath[0] && (effPath[0].pick || effPath[0].rel)) || '').toLowerCase() === 'new') {
+    // 2026-12-02 分阶段：一版只写一档，第一版物理只有一层是合法的，不再按「单句 new」拦。
+    if (String(stageMode) !== 'on' && effPath.length === 1 && String((effPath[0] && (effPath[0].pick || effPath[0].rel)) || '').toLowerCase() === 'new') {
       return {
         ok: false,
         reason: 'path-too-flat：只写一句 new，这一轮就又长一根柱子。往上再问一层（写两段），或者用 carry 接一条旧线。',
@@ -1074,9 +1080,18 @@ export function submitPlan(db, agentId, { sessionId = null, motive = '', source 
       return seg
     })
   }
+  // 2026-12-02：档（topDown 顺序，和 landPathCore 约定一致）也写进草稿每一段。effPath 是近→远，所以倒着对。
+  if (Array.isArray(effPath) && Array.isArray(tiers) && tiers.length === effPath.length) {
+    effPath = effPath.map((s, i2) => {
+      const seg = (s && typeof s === 'object') ? { ...s } : { text: String(s || '') }
+      const tr = String(tiers[tiers.length - 1 - i2] || '').trim()
+      if (tr) seg.tier = tr
+      return seg
+    })
+  }
   let pathJson = Array.isArray(effPath) && effPath.length ? serializePath(effPath) : null
   // 2026-11-26 裁决：强制点从「第一版」搬到「收口版」。
-  // 第一版信息最少、问了也答不出；收口才是唯一真正落树的时刻。
+  // 第一版信息最少、问了也答不出；收口才是唯一真正挂树的时刻。
   // 收口必须三选一：交路径 / 接一条旧线 / 用 pathSkip 写明这轮为什么挂不上。
   const lineRaw = String(line || '').trim()
   // S4（2026-11-27）：line 写 none/无 是「这轮不往上」，不是表态——红队用它一个字过门。
@@ -1162,7 +1177,7 @@ export function submitPlan(db, agentId, { sessionId = null, motive = '', source 
           return seg
         })
         if (draftPath.length) {
-          const pr = touchPath(db, agentId, { path: draftPath, turnId: ctx.turnId, itemId: firstOpen ? firstOpen.id : null, climb: climbNow, unlocked: climbGate.unlocked, tiers: (Array.isArray(tiers) && tiers.length === draftPath.length) ? tiers : null })
+          const pr = touchPath(db, agentId, { path: draftPath, turnId: ctx.turnId, itemId: firstOpen ? firstOpen.id : null, climb: climbNow, unlocked: climbGate.unlocked, stage: String(stageMode) === 'on', tiers: (Array.isArray(tiers) && tiers.length === draftPath.length) ? tiers : null })
           if (!pr.ok) return fail(pr.reason)
           lineId = pr.lineId || null
           if (!pathJson) pathFromSeq = draftPathFrom
@@ -1210,7 +1225,7 @@ export function submitPlan(db, agentId, { sessionId = null, motive = '', source 
   } catch (e) {
     if (needTx) { try { db.exec('ROLLBACK') } catch { /* 无事务时忽略 */ } }
     const msg = String((e && e.message) || e)
-    if (msg === 'chain-disconnected' || msg === 'cycle' || msg === 'carry-target-missing' || msg === 'root-has-parent' || msg === 'tier-jump' || msg === 'tier-stack' || msg === 'tier-backward') return { ok: false, reason: msg }
+    if (msg === 'chain-disconnected' || msg === 'cycle' || msg === 'carry-target-missing' || msg === 'root-has-parent' || msg === 'tier-jump' || msg === 'tier-stack' || msg === 'tier-backward' || msg === 'tier-incomplete' || msg === 'tier-unjudged') return { ok: false, reason: msg }
     return { ok: false, reason: 'path-error:' + msg.slice(0, 80) }
   }
 }

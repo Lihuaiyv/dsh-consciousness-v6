@@ -78,7 +78,8 @@ export async function hostChat(ctx, req = {}) {
   }
   if (typeof llm.prepareCall === 'function') {
     // 官方档位是小写。宿主库按声明的 id 原样比对，传 LOW 会直接拒。
-    const CANON_EFFORT = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+    // 2026-12-01：这个宿主模型的「不思考」档叫 off（不是 none）；先认它，再认别的。
+    const CANON_EFFORT = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
     const canonEffort = CANON_EFFORT.find((id) => id === wantEffort.toLowerCase()) || wantEffort
     // 档位必须写进 config。手头这份宿主库的 prepareCall 只收 (config, signal)，
     // 第三个回调会被丢掉；不写进 config，宿主就填默认 high。

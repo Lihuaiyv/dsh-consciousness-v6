@@ -81,6 +81,8 @@ export const PARAMS = {
   'memory.fragment.fallback': ['C4', 'off'],
   // 自己想起那行的额度（P3 预算表；之前只读不注册，writeParam 写不进去）。
   'event.inject.budget': ['C4', 400],
+  // 2026-12-07：因果行单开额度（字），不占上面事件那 400（设计-因果库-存写读忘 §5.3）
+  'event.causal.budget': ['C4', 200],
   // 处理层兜底（D46）：episode/manual 里有一半不是原话，是「事」的讲述；让事件也参选（默认 off）。
   'memory.event.fallback': ['C4', 'off'],
   // 夜里切事让路：最近 N 分钟有真人说话就不切（0 = 不让路）。默认 1 分钟。
@@ -368,6 +370,15 @@ export const PARAMS = {
   // 必须登记：之前只在库里有值、没进目录，getParam 读成 undefined → 永远吃默认 shadow，
   // 主人把它关成 off 也关不掉，判档照样在交版前跑满几秒（真机 5 秒超时的根子之一）。
   'intent.tier': ['C4', 'shadow'],
+  // 2026-12-03：动机库树入口（plan_note 的 step/chain、climb_chain、hang_chain）总闸。
+  // off 时三种入口全部拒绝，只留普通计划；计划功能不受影响。
+  'intent.tools': ['C4', 'on'],
+  // 2026-12-02：分阶段下，收口这一版只要三层齐（推到终点）就顺手把链挂树。
+  // off = 回到「单独一版带根来挂」。
+  'intent.stage.auto-hang': ['C4', 'on'],
+  // 2026-12-02：后补写档逐段保留。on（默认）= 判档回头时只丢接不上的那几段；
+  // off = 旧行为：档序一有回头就整条不写。
+  'intent.tier.backfill.partial': ['C4', true],
   // 判官的三个旋钮（2026-11-29）：必须登记，getParam 只认登记过的键——
   // 之前只写进库里没登记，读出来是 undefined，档位一直悄悄用默认 high。
   'intent.judge.effort': ['C4', 'low'],
@@ -442,6 +453,9 @@ export const PARAMS = {
   // ---- 日记 v2：选料 → 原话 → 两段式成文 ----
   // 总开关。off = 回到 v1（当天纪要整包 + 模板兜底），用于对照与回滚。
   'memory.diary.v2': ['C4', 'on'],
+  // 2026-12-03（主人）：工作模式继续当旧东西的阀门，但日记单独放行。
+  // off = 回到老行为（工作模式下跳过日记）；on = 工作模式照写。（写日记这一步不再受工作模式影响）
+  'memory.diary.in_work': ['C4', 'on'],
   // 一篇日记写几件事（1–6）。有几件写几件，不必凑数；超过 6 件就只留最重的。
   'memory.diary.scenes': ['C4', 6],
   // 场景分下限（0–10）。低于它的不选；全低就只写 1 场，按「平常的一天」写。

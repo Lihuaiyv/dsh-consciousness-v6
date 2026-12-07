@@ -44,6 +44,30 @@ function shadowTurn(db, aid, { reply, turnId, at }) {
   } catch { /* 影子失败不影响这轮账 */ }
 }
 
+/**
+ * 空轮兜底（2026-12-01）：这一轮宿主结束了，但账上一行 agent 正文都没有。
+ * 真机 21:00 那轮：DSH 日志里 step 2 只有 reasoning、没有 text，turn/end completed；
+ * 我们这边 chat_turns 零行、fragments 只有 user 行——不是拦的，是压根没产出。
+ * 这里补一行最短的话 + 一条 turn.empty，至少别再无声无息。
+ * 返回 true = 补了。
+ */
+export function writeEmptyReplyRow(db, aid, { turnId = null, conversationId = null } = {}) {
+  try {
+    if (!turnId) return false
+    const hit = db.prepare("SELECT id FROM chat_turns WHERE agent_id=? AND role='agent' AND turn_id=? LIMIT 1").get(String(aid), String(turnId))
+    if (hit) return false
+    const at = now()
+    db.prepare('INSERT INTO chat_turns(id,agent_id,role,text,pack,mood,created_at,conversation_id,turn_id,mode) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      .run(nid('cht_'), String(aid), 'agent', '（这一轮我只动了工具，没说话。）', '[]', null, at, conversationId, String(turnId), resolveMode(db, aid, null))
+    db.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(
+      nid('evt_e'), String(aid), 'turn.empty',
+      JSON.stringify({ turnId: String(turnId), conversationId: conversationId || null, at }),
+      at,
+    )
+    return true
+  } catch { return false }
+}
+
 export function writeChatTurns(db, aid, {
   user,
   agent,

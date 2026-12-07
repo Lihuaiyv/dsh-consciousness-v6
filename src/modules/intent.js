@@ -12,7 +12,7 @@
  * 所有边只追加；line 从不物理删（status=removed）。
  */
 
-import { tierDistance, tierRank } from './intent_tier.js'
+import { tierDistance, tierRank, climbTierVerdict, tiersComplete, isTier, layerShapeVerdict } from './intent_tier.js'
 
 const now = () => new Date().toISOString()
 let _seq = 0
@@ -206,7 +206,7 @@ function addSideEdge(db, childId, parentId, at) {
 }
 
 /** 换一条主父：旧 main 降级 side，新边 upsert 成 main。只追加/改 kind，不删行。 */
-function setMainEdge(db, childId, parentId, at) {
+export function setMainEdge(db, childId, parentId, at) {
   if (!childId || !parentId || childId === parentId) return
   db.prepare(`UPDATE ${INTENT_EDGE_TABLE} SET kind='side' WHERE child_id=? AND kind='main'`).run(childId)
   db.prepare(`INSERT INTO ${INTENT_EDGE_TABLE}(child_id,parent_id,kind,created_at)
@@ -257,16 +257,18 @@ export function healAnchorParent(db, aid, at = new Date().toISOString()) {
   } catch { return [] }
 }
 
-export function verifyPath(path, { db = null, aid = null, climb = 'off', unlocked = true } = {}) {
+export function verifyPath(path, { db = null, aid = null, climb = 'off', unlocked = true, stage = false } = {}) {
   if (db && aid) healAnchorParent(db, aid)
   const segs = (Array.isArray(path) ? path : [])
     .map((s) => ({
       text: String((s && s.text) || '').trim(),
       pick: String((s && (s.pick || s.rel)) || '').trim().toLowerCase(),
       carryId: String((s && (s.carryId || s.carry_id || s.carry)) || '').trim(),
-      // 2026-11-30：桶号也要活着进落树——原来这层 map 只留 text/pick/carry/why，
+      // 2026-11-30：桶号也要活着进挂树——原来这层 map 只留 text/pick/carry/why，
       // 收口分支交给 touchPath 的 buckets 会被抹掉，于是 intent.bucket_id 一直是 0。
       bucketId: String((s && (s.bucketId || s.bucket_id)) || '').trim(),
+      // 2026-12-02：写版判好的档也跟着草稿走到收口挂树（land.mode=close 时挂树在收口，不带就丢档）。
+      tier: String((s && s.tier) || '').trim(),
       // 2026-11-29：每层要带一句「这一层回答了什么」——逐层自答，写歪当场停在那一层。
       why: String((s && (s.why || s.answered)) || '').trim(),
     }))
@@ -332,7 +334,8 @@ export function verifyPath(path, { db = null, aid = null, climb = 'off', unlocke
   if (String(climb) === 'on') {
     // 2026-11-29 主人：两段不算「推到终极」——最少三层，而且标终那段的文字必须就是锚点那句。
     // 这样没法跳级：不能把「这一版为了什么」随手贴成终点，得一路写到那一句上。
-    if (segs.length < 3) return { ok: false, reason: 'path-too-shallow' }
+    // 2026-12-02 分阶段：一版只写一档（可以只有一层），层数不够由「一档一档往上」来管，不再按版数最少三段。
+    if (segs.length < 3 && !stage) return { ok: false, reason: 'path-too-shallow' }
     for (let i = 0; i < segs.length; i++) {
       const why = segs[i].why
       if (!why) return { ok: false, reason: 'why-required:' + (i + 1) }
@@ -389,6 +392,160 @@ function topOfChain(db, aid, leafId) {
   return cur
 }
 
+/** intent.tier 开关：只有 on 才把「判过才许上推」当闸；off/shadow 保持旧行为。 */
+function tierGateOn(db, aid) {
+  try {
+    // 2026-12-03（开关收成一个总闸）：intent.entry=one 时判层固定开，不用再配 intent.tier；
+    // 没设或 legacy 就回老样子（读 intent.tier）。默认不设 = 旧行为，别把现网带翻。
+    const e = db.prepare("SELECT value FROM agent_params WHERE agent_id=? AND key='intent.entry'").get(String(aid))
+    let ev = e ? e.value : null
+    try { ev = JSON.parse(ev) } catch { /* 裸串 */ }
+    const entry = String(ev === null || ev === undefined ? 'legacy' : ev)
+    if (entry !== 'legacy') return true
+    const r = db.prepare("SELECT value FROM agent_params WHERE agent_id=? AND key='intent.tier'").get(String(aid))
+    let v = r ? r.value : null
+    try { v = JSON.parse(v) } catch { /* 裸串 */ }
+    return String(v || '') === 'on'
+  } catch { return false }
+}
+
+/** 从某节点沿 main 往上收集各层的档（含自己），遇到锚点停（根不算档）；返回 { tiers, reachesRoot }。 */
+export function tiersUpFrom(db, aid, startId) {
+  const tiers = []
+  let reachesRoot = false
+  let cur = String(startId || '')
+  const seen = new Set()
+  for (let n = 0; cur && n < 40 && !seen.has(cur); n++) {
+    seen.add(cur)
+    let row = null
+    try { row = db.prepare(`SELECT anchor, tier FROM ${INTENT_TABLE} WHERE agent_id=? AND id=?`).get(String(aid), cur) } catch { row = null }
+    if (row && String(row.anchor) === 'root') { reachesRoot = true; break }
+    tiers.push(row ? String(row.tier || '') : '')
+    cur = String(mainParentOf(db, aid, cur) || '')
+  }
+  return { tiers, reachesRoot }
+}
+
+/**
+ * 分阶段上推开关（2026-12-02）：intent.tier=on 且 intent.stage 不是 off（默认开）。
+ * 退路：把 intent.stage 写成 off，回到「整条链一次检查」的旧口径。
+ */
+export function stageGateOn(db, aid) {
+  if (!tierGateOn(db, aid)) return false
+  try {
+    const r = db.prepare("SELECT value FROM agent_params WHERE agent_id=? AND key='intent.stage'").get(String(aid))
+    let v = r ? r.value : null
+    try { v = JSON.parse(v) } catch { /* 裸串 */ }
+    return String(v || 'on') !== 'off'
+  } catch { return true }
+}
+
+export function maxPerOf(db, aid) {
+  try {
+    const r = db.prepare("SELECT value FROM agent_params WHERE agent_id=? AND key='intent.tier.max-per-level'").get(String(aid))
+    let v = r ? r.value : null
+    try { v = JSON.parse(v) } catch { /* 裸串 */ }
+    const n = Number(v)
+    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 3
+  } catch { return 3 }
+}
+
+/** 库里有没有这句（不含根）：有就读它的档。分阶段下旧段的档以库为准，只有新段才要判。 */
+export function lookupIntentTier(db, aid, text) {
+  try {
+    const row = db.prepare(`SELECT tier, anchor FROM ${INTENT_TABLE} WHERE agent_id=? AND status!='removed' AND text=? ORDER BY COALESCE(hits,0) DESC LIMIT 1`).get(String(aid), String(text || '').trim())
+    if (row && String(row.anchor) !== 'root') return { old: true, tier: String(row.tier || '') }
+  } catch { /* 读不到就当新段 */ }
+  return { old: false, tier: '' }
+}
+
+/** 某节点往下、同一档连着的最长层数（含自己）。算「这一档已经写了几层」。 */
+function sameTierDepth(db, aid, id, tier, depth = 0) {
+  if (depth > 8) return 0
+  let row = null
+  try { row = db.prepare(`SELECT tier FROM ${INTENT_TABLE} WHERE agent_id=? AND id=?`).get(String(aid), String(id)) } catch { row = null }
+  if (!row || String(row.tier || '') !== tier) return 0
+  let best = 0
+  let kids = []
+  try { kids = db.prepare(`SELECT child_id FROM ${INTENT_EDGE_TABLE} WHERE parent_id=? AND kind='main'`).all(String(id)) } catch { kids = [] }
+  for (const k of kids) best = Math.max(best, sameTierDepth(db, aid, k.child_id, tier, depth + 1))
+  return 1 + best
+}
+
+/** 某节点连同它下面（主边往下）出现过的档。算「这条链三档写齐没有」。 */
+function tiersBelow(db, aid, id) {
+  const out = new Set()
+  const seen = new Set()
+  const queue = [String(id)]
+  while (queue.length && seen.size < 300) {
+    const cur = queue.shift()
+    if (seen.has(cur)) continue
+    seen.add(cur)
+    try {
+      const r = db.prepare(`SELECT tier FROM ${INTENT_TABLE} WHERE agent_id=? AND id=? AND status!='removed'`).get(String(aid), cur)
+      if (r && isTier(String(r.tier || ''))) out.add(String(r.tier))
+      for (const k of db.prepare(`SELECT child_id FROM ${INTENT_EDGE_TABLE} WHERE parent_id=? AND kind='main'`).all(cur)) queue.push(String(k.child_id))
+    } catch { /* 读不到就当没有 */ }
+  }
+  return out
+}
+
+/**
+ * 分阶段上推的判定（2026-12-02，主人：先把物理那几层写完、判过；再写心理；再写伦理；最后才到顶。不回头，不跨档）。
+ * segs 是这一版的路径，近→远，每段 { text, tier, root }：
+ *   库里已有的段（旧段）档以库为准，传来的不算；库里没有的是新段，档由调用方判好传进来；root 是终极那句。
+ * 一版 = 一个阶段：
+ *   1. 判过：新段、旧段都得有合法档，否则 tier-unjudged；
+ *   2. 挂树这一版只带「旧顶 + 根」，不带新层，否则 tier-root-alone；
+ *   3. 新链（最近一段是新的）必须从物理起，否则 tier-start；
+ *   4. 新段只许一档，否则 tier-mixed；
+ *   5. 新段要续在旧段上面时，那条旧段必须是开放端（没有主父），否则 tier-not-open；
+ *   6. 档序：不跨档 tier-jump、不回头 tier-backward、同档最多 maxPer 层（连旧层一起算）tier-stack；
+ *   7. 挂树：旧顶和它下面三档各至少一层，否则 tier-incomplete。根不算层。
+ * 返回 { ok } 或 { ok:false, reason, at, missing? }。
+ */
+export function stageVerdict(db, aid, segs, { maxPer = null } = {}) {
+  const per = maxPer || maxPerOf(db, aid)
+  const info = (Array.isArray(segs) ? segs : []).map((s) => {
+    const text = String((s && s.text) || '').trim()
+    if ((s && s.root) || text === ANCHOR_TEXT) return { text, tier: 'ethical', root: true, old: false, id: null }
+    let row = null
+    try {
+      row = db.prepare(`SELECT id, tier, anchor FROM ${INTENT_TABLE} WHERE agent_id=? AND status!='removed' AND text=? ORDER BY COALESCE(hits,0) DESC LIMIT 1`).get(String(aid), text)
+    } catch { row = null }
+    if (row && String(row.anchor) !== 'root') return { text, tier: String(row.tier || ''), root: false, old: true, id: String(row.id) }
+    return { text, tier: String((s && s.tier) || ''), root: false, old: false, id: null }
+  })
+  const body = info.filter((s) => !s.root)
+  const hasRoot = info.some((s) => s.root)
+  const fresh = body.filter((s) => !s.old)
+  const atOf = (x) => info.indexOf(x)
+  for (const s of body) if (!isTier(s.tier)) return { ok: false, reason: 'tier-unjudged', at: atOf(s) }
+  if (hasRoot && fresh.length) return { ok: false, reason: 'tier-root-alone', at: atOf(fresh[0]) }
+  if (body.length && !body[0].old && body[0].tier !== 'physical') return { ok: false, reason: 'tier-start', at: 0 }
+  if (new Set(fresh.map((s) => s.tier)).size > 1) return { ok: false, reason: 'tier-mixed', at: atOf(fresh[0]) }
+  const firstFresh = body.findIndex((s) => !s.old)
+  const openEnd = (s) => !mainParentOf(db, aid, s.id)
+  if (firstFresh > 0 && !openEnd(body[firstFresh - 1])) return { ok: false, reason: 'tier-not-open', at: atOf(body[firstFresh - 1]) }
+  if (hasRoot && body.length && !openEnd(body[body.length - 1])) return { ok: false, reason: 'tier-not-open', at: atOf(body[body.length - 1]) }
+  const v = climbTierVerdict([...info].reverse().map((s) => ({ tier: s.tier, root: s.root, fresh: !s.old && !s.root })), { maxPer: per, wantRoot: false })
+  // climbTierVerdict 的 at 是远→近（topDown）的序号；这里统一成近→远，和 segs 的顺序一致。
+  if (!v.ok) return { ok: false, reason: v.reason, at: Number.isFinite(v.at) ? info.length - 1 - v.at : 0 }
+  if (firstFresh > 0) {
+    const anchor = body[firstFresh - 1]
+    if (fresh[0].tier === anchor.tier && sameTierDepth(db, aid, anchor.id, anchor.tier) + fresh.length > per) {
+      return { ok: false, reason: 'tier-stack', at: atOf(fresh[0]) }
+    }
+  }
+  if (hasRoot) {
+    const have = new Set(body.map((s) => s.tier))
+    if (body.length) for (const t of tiersBelow(db, aid, body[body.length - 1].id)) have.add(t)
+    const missing = ['physical', 'psychological', 'ethical'].filter((t) => !have.has(t))
+    if (missing.length) return { ok: false, reason: 'tier-incomplete', missing }
+  }
+  return { ok: true, tiers: info.map((s) => s.tier), fresh: info.map((s) => !s.old && !s.root) }
+}
+
 /**
  * 给一条已经落好的链挂父（S3，收口用）：从 leaf 沿 main 走到顶，把顶挂到 parentId 下。
  * parentId 为空 → 只返回链顶，不动任何边（`already`）。
@@ -414,8 +571,49 @@ export function hangChain(db, aid, { leafId, parentId = null } = {}) {
       if (tierRank(pt) < tierRank(tt)) return { ok: false, reason: 'tier-backward' }
     }
   } catch { /* 读不到层就不拦 */ }
+  // 2026-12-02：收口挂父也是进根的口。parent 是根、或 parent 往上通到根，就等于把这条链推到终极——
+  // 整条路径（本链 + 父往上）三档齐才许挂；不齐就拒，别让收口绕过挂树时的闸。intent.tier=on 才生效。
+  if (tierGateOn(db, aid)) {
+    const mine = tiersUpFrom(db, aid, leafId)
+    const up = tiersUpFrom(db, aid, parentId)
+    if (up.reachesRoot) {
+      // 2026-12-02：挂顶这一下按「四层形状」查——物理/心理/伦理各 1~3 条，缺一层或某层超 3 条都拒。
+      // 比原来只查「三档齐」严：某层堆了 4 条也过不去。
+      const shape = layerShapeVerdict([...mine.tiers, ...up.tiers], { maxPer: maxPerOf(db, aid) })
+      if (!shape.ok) return { ok: false, reason: shape.reason === 'layer-too-many' ? 'layer-too-many' : 'tier-incomplete', shape }
+    }
+  }
   setMainEdge(db, topId, parentId, now())
   return { ok: true, kind: 'hooked', topId, leafId: String(leafId), parentId: String(parentId) }
+}
+
+/** 全库的开放端：非 root、active、没有主父的节点 id。2026-12-02：全库只许一个。 */
+function openEndsOf(db, aid) {
+  try {
+    return db.prepare(`SELECT i.id FROM ${INTENT_TABLE} i
+      WHERE i.agent_id=? AND i.status='active' AND COALESCE(i.anchor,'')!='root'
+      AND NOT EXISTS (SELECT 1 FROM ${INTENT_EDGE_TABLE} e WHERE e.child_id=i.id AND e.kind='main')`).all(String(aid)).map((r) => String(r.id))
+  } catch { return [] }
+}
+
+/**
+ * 这一版该写第几层（2026-12-02）。数开放端那条链现在有几层，给写的人和提示词用。
+ * 返回 { index, count }：index 0~2 是还该写第几层，3 表示三层齐了、该挂终点了。
+ */
+export function nextLayerStep(db, aid) {
+  try {
+    const opens = openEndsOf(db, aid)
+    if (!opens.length) return { index: 0, count: 0 }
+    let cur = opens[0]
+    let count = 0
+    let guard = 0
+    while (cur && guard++ < 12) {
+      count++
+      const c = db.prepare(`SELECT child_id FROM ${INTENT_EDGE_TABLE} WHERE parent_id=? AND kind='main'`).get(String(cur))
+      cur = c ? String(c.child_id) : null
+    }
+    return { index: Math.min(count, 3), count }
+  } catch { return { index: 0, count: 0 } }
 }
 
 /** 这条节点的主父（没有就 null）。链的「开放端」靠它判——见 landPathCore。 */
@@ -435,9 +633,64 @@ function mainParentOf(db, aid, id) {
 export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null, hang = false, at = null, tiers = null } = {}) {
   const stamp = at || now()
   const topDown = [...segs].reverse()
-  // 2026-11-30：按档落树。topDown 是从顶往下，档位应该递减（伦理→心理→物理）。
-  // 给 tiers 才查；不给就跟旧行为一样（老调用点不受影响）。
-  if (Array.isArray(tiers) && tiers.length === topDown.length) {
+  // 2026-12-02：全库只许一条在推的链（一轮只留一条）。
+  // 只在分阶段（intent.tier=on 且 intent.stage 没关）下查；默认 shadow 的旧路不受影响。
+  // 库里已经有开放端时，本版最近一段必须就是那个开放端的原文；否则就是又新起一条，拒。
+  // 被拒的版本由调用方的 try/catch 回滚，一个字不留。
+  if (stageGateOn(db, aid)) {
+    try {
+      const opens0 = openEndsOf(db, aid)
+      if (opens0.length) {
+        const nearText = String((topDown[topDown.length - 1] && topDown[topDown.length - 1].text) || '').trim()
+        const row = db.prepare(`SELECT text FROM ${INTENT_TABLE} WHERE agent_id=? AND id=?`).get(String(aid), String(opens0[0]))
+        const topText = row ? String(row.text || '').trim() : ''
+        // 2026-12-02：拒的时候要把「该接哪句」带回去——下一个人才知道从哪接着写。
+        if (topText && nearText !== topText) throw new Error('chain-open-exists:' + topText.slice(0, 24))
+      }
+    } catch (e) {
+      // 2026-12-02：消息现在带「该接哪句」，不能再用严格相等判断，否则会被这里吞掉。
+      if (String((e && e.message) || '').startsWith('chain-open-exists')) throw e
+    }
+  }
+  // 2026-12-02：判层只判这一版提交的几段（segs），而 topDown 可能还含挂上去的旧段。
+  // 原来要求 tiers.length === topDown.length 才检查、才写档，挂到旧链上永远不相等，
+  // 于是整条链不查档也不写档（真库 40 个无档就是这么来的）。改成按「末尾 newN 段」对齐。
+  // 2026-12-02：收口挂树（land.mode=close）时 tiers 不在参数里——写版判好的档存在草稿的每一段上，
+  // 这里没传 tiers 就从 segs 上取；整条都带档才用，缺一段就当没判。
+  let tiersEff = Array.isArray(tiers) && tiers.length ? tiers : null
+  if (!tiersEff) {
+    const fromSegs = topDown.map((s) => String((s && s.tier) || ''))
+    if (fromSegs.length && fromSegs.every(Boolean)) tiersEff = fromSegs
+  }
+  const newN = tiersEff ? tiersEff.length : 0
+  const tierAt = (i) => {
+    const off = topDown.length - newN
+    if (i >= off) return String(tiersEff[i - off] || '')
+    // 旧段：按 id / 文本查库里已有的档，让新旧交界处也参与档序检查（2026-12-02）。
+    try {
+      const seg = topDown[i] || {}
+      const row = seg.id
+        ? db.prepare(`SELECT tier FROM ${INTENT_TABLE} WHERE agent_id=? AND id=?`).get(String(aid), String(seg.id))
+        : db.prepare(`SELECT tier FROM ${INTENT_TABLE} WHERE agent_id=? AND text=? AND status!='removed' ORDER BY COALESCE(hits,0) DESC LIMIT 1`).get(String(aid), String(seg.text || ''))
+      return String((row && row.tier) || '')
+    } catch { return '' }
+  }
+  const isRootSegOf = (s) => !!s && (s.pick === 'root' || String(s.text || '').trim() === ANCHOR_TEXT)
+  // 分档推进（设计-动机分层与分桶 §二 + 改动-动机库上推闸门）：
+  // 物理层写 1~3 层判过才许上推心理层，心理层判过才到伦理层，三档各至少一层才许挂树。
+  // 具体判法在 intent_tier.climbTierVerdict（挂树与提交闸共用一份）。
+  // 没带档时：只有 intent.tier=on 且这条链要挂树，才按「没判过」拦；其余保持旧行为。
+  const hangsToRoot = topDown.some(isRootSegOf)
+  // 2026-12-02 分阶段（stageGateOn）：一版一档，一档一档往上，挂树单独一版。判法在 stageVerdict。
+  // 没带档且不是挂树的版本不查（收口读到没判过的草稿时不把「唯一出口」锁死）；挂树这一版不需要新段的档。
+  const stageOn = stageGateOn(db, aid)
+  if (stageOn) {
+    if (newN > 0 || hangsToRoot) {
+      const nearFar = topDown.map((s, i) => ({ text: String((s && s.text) || ''), tier: tierAt(i), root: isRootSegOf(s) })).reverse()
+      const sv = stageVerdict(db, aid, nearFar)
+      if (!sv.ok) throw new Error(sv.reason)
+    }
+  } else if (newN > 0 || (hangsToRoot && tierGateOn(db, aid))) {
     const maxPer = (() => {
       try {
         const r = db.prepare("SELECT value FROM agent_params WHERE agent_id=? AND key='intent.tier.max-per-level'").get(String(aid))
@@ -447,28 +700,11 @@ export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null,
         return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 3
       } catch { return 3 }
     })()
-    let prev = null
-    let sameRun = 0
-    for (let i = 0; i < topDown.length; i++) {
-      const t = String(tiers[i] || '')
-      // 没判出来就断开：别拿两边已知档隔空比，把中间那层没判的链误判成跳档。
-      if (!t || t === 'unknown') { prev = null; sameRun = 0; continue }
-      if (prev) {
-        const d = tierDistance(prev, t)
-        const p = tierRank(prev)
-        const c = tierRank(t)
-        if (d != null && d > 1) throw new Error('tier-jump')
-        if (p && c && c > p) throw new Error('tier-backward')
-        if (d === 0) {
-          sameRun++
-          // maxPer 是同档最多几层。第 maxPer 条同档边 = 第 maxPer+1 层，要拒。
-          if (sameRun >= maxPer) throw new Error('tier-stack')
-        } else {
-          sameRun = 0
-        }
-      }
-      prev = t
-    }
+    const off = topDown.length - newN
+    // 根自己永远在伦理档，参与「别倒回 / 别跳档」的比较，但不算伦理层、也不占同档层数。
+    const seq = topDown.map((s, i) => ({ tier: tierAt(i), root: isRootSegOf(s), fresh: newN === 0 ? true : i >= off }))
+    const verdict = climbTierVerdict(seq, { maxPer, wantRoot: hangsToRoot })
+    if (!verdict.ok) throw new Error(verdict.reason)
   }
   const ids = []
   let created = 0
@@ -524,7 +760,7 @@ export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null,
         if (sameTurn) {
           db.prepare(`UPDATE ${INTENT_TABLE} SET last_at=?, status='active', bucket_id=COALESCE(bucket_id, ?) WHERE agent_id=? AND id=?`).run(stamp, (seg && seg.bucketId) ? String(seg.bucketId) : null, aid, id)
         } else {
-          db.prepare(`UPDATE ${INTENT_TABLE} SET last_at=?, hits=COALESCE(hits,0)+1, status='active', tier=COALESCE(tier, ?), bucket_id=COALESCE(bucket_id, ?) WHERE agent_id=? AND id=?`).run(stamp, ((Array.isArray(tiers) && tiers.length === topDown.length && tiers[i]) ? String(tiers[i]) : null), (seg && seg.bucketId) ? String(seg.bucketId) : null, aid, id)
+          db.prepare(`UPDATE ${INTENT_TABLE} SET last_at=?, hits=COALESCE(hits,0)+1, status='active', tier=CASE WHEN anchor='root' THEN NULL ELSE COALESCE(tier, ?) END, bucket_id=COALESCE(bucket_id, ?) WHERE agent_id=? AND id=?`).run(stamp, (tierAt(i) || null), (seg && seg.bucketId) ? String(seg.bucketId) : null, aid, id)
         }
       } else {
         // 2026-11-30：按设计补双阈值——block(0.45) 宽进挑候选，accept(0.85) 才真合；
@@ -552,7 +788,7 @@ export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null,
                   JSON.stringify({ mode: mergedMode, parentId: parentGuess, keptId: same.id, keptText: same.text, incoming: seg.text, score: same.score, accept, literal: true }),
                   stamp,
                 )
-              } catch { /* 记账失败不影响落树 */ }
+              } catch { /* 记账失败不影响挂树 */ }
             }
           }
           if (hit) {
@@ -564,7 +800,7 @@ export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null,
                 JSON.stringify({ mode: mergedMode, parentId: parentGuess, keptId: hit.id, keptText: hit.text, incoming: seg.text, score: hit.score, accept }),
                 stamp,
               )
-            } catch { /* 记账失败不影响落树 */ }
+            } catch { /* 记账失败不影响挂树 */ }
           } else if (cands.length) {
             // 中间带：像但不够确信，留证据等模型判。
             try {
@@ -574,13 +810,13 @@ export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null,
                 JSON.stringify({ mode: mergedMode, parentId: parentGuess, incoming: seg.text, cands, block, accept }),
                 stamp,
               )
-            } catch { /* 记账失败不影响落树 */ }
+            } catch { /* 记账失败不影响挂树 */ }
           }
         }
         if (merged && mergedMode === 'on') {
           id = merged.id
           reused++
-          db.prepare(`UPDATE ${INTENT_TABLE} SET last_at=?, status='active', tier=COALESCE(tier, ?) WHERE agent_id=? AND id=?`).run(stamp, ((Array.isArray(tiers) && tiers.length === topDown.length && tiers[i]) ? String(tiers[i]) : null), aid, id)
+          db.prepare(`UPDATE ${INTENT_TABLE} SET last_at=?, status='active', tier=CASE WHEN anchor='root' THEN NULL ELSE COALESCE(tier, ?) END WHERE agent_id=? AND id=?`).run(stamp, (tierAt(i) || null), aid, id)
           // 2026-11-29：库里原本那根重复的柱子也要并进来——它下面的子重挂到留下的这根下面。
           try {
             const fold = mergeSiblingsInto(db, aid, parentGuess, id, seg.text, { at: stamp })
@@ -592,12 +828,14 @@ export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null,
                 stamp,
               )
             }
-          } catch { /* 并兄弟失败不影响这次落树 */ }
+          } catch { /* 并兄弟失败不影响这次挂树 */ }
         } else {
         id = nid('int_')
         // 2026-11-30：档要跟着节点一起落库——原来只拿 tiers 做校验，INSERT 不带 tier，
         // 于是 intent.tier 永远空（真库 0/89），判桶也没法按同档挑代表。
-        const segTier = (Array.isArray(tiers) && tiers.length === topDown.length && tiers[i]) ? String(tiers[i]) : null
+        // 2026-12-02：根是锚，永远不给它写档（之前写成 physical，挂了 106 条逆序）。
+        const isRootSeg = (seg && seg.pick === 'root') || isAnchorTop
+        const segTier = !isRootSeg && tierAt(i) ? tierAt(i) : null
         db.prepare(`INSERT INTO ${INTENT_TABLE}(id,agent_id,text,source_turn_id,source_item_id,anchor,first_at,last_at,hits,status,created_at,tier)
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(
           id, aid, seg.text, turnId ? String(turnId) : null, itemId ? String(itemId) : null,
@@ -605,7 +843,7 @@ export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null,
           segTier,
         )
         created++
-        // 2026-11-30：分桶接进落树——调用方判好「这句属于哪个桶」就写进来，
+        // 2026-11-30：分桶接进挂树——调用方判好「这句属于哪个桶」就写进来，
         // 后面同桶的句子才知道该复用还是新建。
         if (seg && seg.bucketId) {
           try { db.prepare(`UPDATE ${INTENT_TABLE} SET bucket_id=? WHERE agent_id=? AND id=?`).run(String(seg.bucketId), aid, id) } catch { /* 老库没这列 */ }
@@ -642,14 +880,106 @@ export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null,
   const opens = ids.filter((id) => !mainParentOf(db, aid, id))
   if (opens.length > 1) throw new Error('chain-disconnected')
   // 2026-11-30：路径顶段没写终极那句时，它就是这个分支的头。
-  // 不补挂根就会留下「谁都不认它」的孤儿——实测十九条真路径里七个。
+  // 不补挂树就会留下「谁都不认它」的孤儿——实测十九条真路径里七个。
   if (opens.length === 1 && opens[0]) {
     // 2026-11-30 修：原来按 anchor='root' 取第一个，库里有多条 root 时会取错一个，
     // 把真根挂到假根下面，下一次重交就报 root-has-parent。改成按终极原话精确找。
     const rootRow = db.prepare(`SELECT id FROM ${INTENT_TABLE} WHERE agent_id=? AND status!='removed' AND text=? LIMIT 1`).get(aid, ANCHOR_TEXT)
     if (rootRow && String(rootRow.id) !== String(opens[0])) {
-      // isAncestor(a,b) = a 是 b 的祖先。挂 child=opens[0] 到 parent=root，成环条件是 root 是 opens[0] 的祖先。
-      if (!isAncestor(db, String(rootRow.id), String(opens[0]))) setMainEdge(db, String(opens[0]), String(rootRow.id), stamp)
+      // 2026-12-02：自动挂树也要三档齐——原来只查显式 pick=root，没带根段的路径绕过去照样挂到根上。
+      // 缺档就不推终极：留成开放端，记一笔，别挂到根上冒充终点。intent.tier=on 才查，其余保持旧行为（照挂）。
+      // 档要从叶子往上收（叶子→链顶）：开放端本身没有主父，从它往上走只会收到它自己一层。
+      // 2026-12-02（主人：推到终点、链挂树是两件事）：分阶段下收口这一版只要三层齐（推到终点），
+      // 就顺手把链挂树；不想自动挂就把 intent.stage.auto-hang 设成 off，回到「单独一版带根来挂」。
+      let upTiers = []
+      let has3 = true
+      // 2026-12-02：档要从整条链的「叶子」往上收。本版最近段不一定是叶子——续写时链比这一版长，
+      // 用 ids 末段会只收到半条链（真库踩到：续伦理那版只收到心理+伦理，缺物理，永远挂不上）。
+      let leafId = String(opens[0])
+      try {
+        let guard = 0
+        while (guard++ < 12) {
+          const c = db.prepare(`SELECT child_id FROM ${INTENT_EDGE_TABLE} WHERE parent_id=? AND kind='main'`).get(leafId)
+          if (!c) break
+          leafId = String(c.child_id)
+        }
+      } catch { /* 读不到就用开放端本身 */ }
+      if (stageOn) {
+        const autoHang = (() => {
+          try {
+            const r2 = db.prepare("SELECT value FROM agent_params WHERE agent_id=? AND key='intent.stage.auto-hang'").get(String(aid))
+            let v = r2 ? r2.value : null
+            try { v = JSON.parse(v) } catch { /* 裸串 */ }
+            return String(v === null || v === undefined ? 'on' : v) !== 'off'
+          } catch { return true }
+        })()
+        if (autoHang) {
+          upTiers = tiersUpFrom(db, aid, leafId).tiers
+          has3 = tiersComplete(upTiers)
+        } else {
+          has3 = false
+        }
+      } else if (tierGateOn(db, aid)) {
+        upTiers = tiersUpFrom(db, aid, leafId).tiers
+        has3 = tiersComplete(upTiers)
+      }
+      // 2026-12-02（主人：挂树那一刻从链顶往下逐层对账合并）：
+      // 先比对链顶（最远那段）——同档、非本链、够像的并到已有节点上；并完这段链就接在旧节点下面了。
+      // 半像（block~accept）只记候选，不并；不够像留新节点。
+      let hangTop = String(opens[0])
+      let mergedTo = null
+      try {
+        if (String(mergeModeOf(db, aid) || 'off') === 'on') {
+          const accept = mergeNumOf(db, aid, 'intent.merge.accept', 0.85)
+          const block = mergeNumOf(db, aid, 'intent.merge.block', 0.45)
+          const topNode = getIntent(db, aid, hangTop)
+          const topTier = String((topNode && topNode.tier) || '')
+          if (topNode && topTier) {
+            const cands = db.prepare(`SELECT id,text FROM ${INTENT_TABLE}
+              WHERE agent_id=? AND status='active' AND tier=? AND id!=?`).all(String(aid), topTier, hangTop)
+              .filter((r) => !ids.includes(String(r.id)))
+              .map((r) => ({ id: String(r.id), text: String(r.text), score: Number(similarity(topNode.text, r.text).toFixed(3)) }))
+              .sort((x2, y2) => y2.score - x2.score)
+            const hit = cands[0] && cands[0].score >= accept ? cands[0] : null
+            if (hit) {
+              // 链顶的子重挂到命中的旧节点，链顶标 removed（只标，不物理删）
+              for (const ch of db.prepare(`SELECT child_id FROM ${INTENT_EDGE_TABLE} WHERE parent_id=? AND kind='main'`).all(hangTop)) {
+                db.prepare(`UPDATE ${INTENT_EDGE_TABLE} SET parent_id=? WHERE child_id=? AND parent_id=? AND kind='main'`).run(hit.id, String(ch.child_id), hangTop)
+              }
+              db.prepare(`UPDATE ${INTENT_TABLE} SET status='removed' WHERE agent_id=? AND id=?`).run(String(aid), hangTop)
+              mergedTo = hit
+              hangTop = hit.id
+              try {
+                db.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(
+                  'evt_mt' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                  String(aid), 'intent.merge.tree',
+                  JSON.stringify({ at: 'top', from: String(opens[0]), to: hit.id, score: hit.score }), stamp,
+                )
+              } catch { /* 记账失败不影响挂树 */ }
+            } else if (cands[0] && cands[0].score >= block) {
+              try {
+                db.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(
+                  'evt_mc' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                  String(aid), 'intent.merge.tree.candidate',
+                  JSON.stringify({ at: 'top', from: String(opens[0]), cands: cands.slice(0, 3), block, accept }), stamp,
+                )
+              } catch { /* 记账失败不影响挂树 */ }
+            }
+          }
+        }
+      } catch { /* 合并失败不影响挂树 */ }
+      if (!has3) {
+        if (!stageOn) try {
+          db.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(
+            'evt_t' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+            String(aid), 'intent.tier.open', JSON.stringify({ openId: String(opens[0]), tiers: upTiers }), stamp,
+          )
+        } catch { /* 记账失败不影响挂树 */ }
+      } else if (mergedTo) {
+        // 已经并到旧节点下面，这条链就挂好了，不用再接到根上
+      } else if (!isAncestor(db, String(rootRow.id), String(hangTop))) {
+        setMainEdge(db, String(hangTop), String(rootRow.id), stamp)
+      }
     }
   }
   return { ok: true, leafId: ids[ids.length - 1] || null, openId: opens[0] || null, ids, created, reused, pendingParentId }
@@ -661,8 +991,8 @@ export function landPathCore(db, aid, { segs = [], turnId = null, itemId = null,
  * 这是壳：校验 + 自己一笔事务，然后交给 landPathCore（hang=true，保持旧行为）。
  * submitPlan 不调它，只调核——壳里的 BEGIN 套进外层事务会炸。
  */
-export function touchPath(db, aid, { path = [], turnId = null, itemId = null, climb = 'off', unlocked = true, tiers = null } = {}) {
-  const v = verifyPath(path, { db, aid, climb, unlocked })
+export function touchPath(db, aid, { path = [], turnId = null, itemId = null, climb = 'off', unlocked = true, tiers = null, stage = false } = {}) {
+  const v = verifyPath(path, { db, aid, climb, unlocked, stage })
   if (!v.ok) return v
   try {
     db.exec('BEGIN IMMEDIATE')
@@ -1211,8 +1541,8 @@ export function noteIntentInjectShadow(db, aid, conversationId, result) {
 
 /**
  * 一版计划在「挂没挂线」上的四态（2026-11-26）：
- *   chained 挂着线 / draft 交了路径草稿等收口落树 / skip 写了理由这版不挂 / none 什么都没写。
- * 为什么要有它：以前只看 lineId，写版（本来就只存草稿、不落树）和收口版、
+ *   chained 挂着线 / draft 交了路径草稿等收口挂树 / skip 写了理由这版不挂 / none 什么都没写。
+ * 为什么要有它：以前只看 lineId，写版（本来就只存草稿、不挂树）和收口版、
  * 交代过理由的和没交代的，全都印成同一句「这一版没往上挂线」。
  */
 export function planPathState(p) {
@@ -1762,7 +2092,7 @@ export function mergeSiblingsInto(db, aid, parentId, keptId, text, { threshold =
 }
 
 /**
- * 2026-11-30：合并原来只在「落树刚好命中」时发生，历史重复柱子没人收（真库 686 条候选只合 2 次）。
+ * 2026-11-30：合并原来只在「挂树刚好命中」时发生，历史重复柱子没人收（真库 686 条候选只合 2 次）。
  * 这里给一个可反复跑的清理口：每个父下面按字面相似度（默认 0.7）把重复兄弟并进 keeper，
  * keeper 取 hits 最高的那个（同分取最早的）。只动 main 边、不物理删；返回清单可当撤销依据。
  */
@@ -1863,9 +2193,9 @@ function mergeModeOf(db, aid) {
 }
 
 /**
- * 2026-11-30：落树之后补档补桶。
+ * 2026-11-30：挂树之后补档补桶。
  * 原因：判档在 2.5 秒预算里经常 skipped（真库 33/40），档一空，判桶也跟着不跑，
- * 节点就光着。这里让「落树」和「判定」解耦：落树先成，判定回来再 UPDATE。
+ * 节点就光着。这里让「挂树」和「判定」解耦：挂树先成，判定回来再 UPDATE。
  * 沿 leaf 的主父一路上溯得到 topDown 顺序（顶→近），按 tiers[i]/buckets[i] 写；
  * 只补空、不覆盖已有值，不新建节点。
  */
@@ -1887,6 +2217,12 @@ export function setChainTierBucket(db, aid, leafId, { tiers = null, buckets = nu
     const t = Array.isArray(tiers) && tiers[i] ? String(tiers[i]) : null
     const b = Array.isArray(buckets) && buckets[i] ? String(buckets[i]) : null
     if (!t && !b) continue
+    // 2026-12-02：根是锚，比三档都高——永远不写它的档。
+    // 之前它被写成 physical，挂在它下面的心理/伦理节点全成了「逆序」，一天攒出 106 条。
+    try {
+      const nd = db.prepare(`SELECT anchor FROM ${INTENT_TABLE} WHERE agent_id=? AND id=?`).get(String(aid), useTop[i])
+      if (nd && String(nd.anchor || '') === 'root') continue
+    } catch { /* 读不到就按普通节点处理 */ }
     try {
       const r = db.prepare(`UPDATE ${INTENT_TABLE} SET tier=COALESCE(tier, ?), bucket_id=COALESCE(bucket_id, ?) WHERE agent_id=? AND id=?`).run(t, b, String(aid), useTop[i])
       if (r.changes) updated++

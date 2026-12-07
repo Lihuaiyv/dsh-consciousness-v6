@@ -57,6 +57,12 @@ const PLAN_FAIL_TEXT = {
   'tier-jump': '中间缺了一档：把中间那层写出来再交',
   'tier-stack': '同一档叠太厚：这一档先收，往上再问一层',
   'tier-backward': '档位倒回去了：往上只能同档或高一档',
+  'tier-incomplete': '要挂树，物理 / 心理 / 伦理三档各要有一层（终极那句自己不算伦理层）：缺哪档就补哪档；每层写的都是「为了什么」，不是「做了什么」。',
+  'tier-start': '新链要从物理层起：最近那一层写「这件事是为了什么具体的东西能成」，判过才往上',
+  'tier-mixed': '一版只写一档：这一版新层里混了不同档，先把同一档写完交上去，下一版再往上一档',
+  'tier-not-open': '要续的那一层上面已经有层了：从这条链最顶上那一层（没有上层的）接着往上写',
+  'tier-root-alone': '挂树这一版只写「最顶上那一层 + 终极那句」，不带新层：新层先单独交一版',
+  'tier-unjudged': '有一层没判出档：判过才许往上推，原样再交一次，或把那句写得更具体',
   'no-turn': '这一轮还没开号（内部问题）：等下一轮再交',
   'no_db': '库没开（内部问题）：先别重试',
   // 2026-11-30 22:4x 主人：「每个门都写清标签、进入条件和怎么过」。
@@ -84,6 +90,12 @@ export function planFailText(raw) {
     const rest = known[2]
     if (!rest) return base
     if (/^\d+$/.test(rest)) return base.replace('第 i 段', '第 ' + rest + ' 段')
+    // 2026-12-03：rest 常常不是纯数字（例如「1（…）」），原来会原样露出「第 i 段」。
+    const head = rest.match(/^(\d+)/)
+    if (head && base.includes('第 i 段')) {
+      const left = rest.slice(head[1].length)
+      return base.replace('第 i 段', '第 ' + head[1] + ' 段') + (left ? '（' + left.replace(/^[）)]/, '') + '）' : '')
+    }
     return base + '（' + rest + '）'
   }
   if (PLAN_FAIL_TEXT[s]) return PLAN_FAIL_TEXT[s]

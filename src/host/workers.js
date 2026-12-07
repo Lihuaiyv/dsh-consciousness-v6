@@ -18,6 +18,7 @@ import { startWeChatTyping } from '../modules/wechat_typing.js'
 import { defaultAgentId } from '../modules/conversations.js'
 import { tickExtraction, tickExtractionMerged } from '../modules/extract_queue.js'
 import { runNightly, dueDiaryDays, hasDiaryMaterial } from '../modules/nightly.js'
+import { buildDiary } from '../modules/archive.js'
 import { nightlySweep, sweepMerges, judgeSweepMerges } from '../modules/intent.js'
 import { repairPending, repairOldDiaries, defaultDiaryChat } from '../modules/diary.js'
 import { getFlag, setFlag, model } from '../kernel.js'
@@ -39,6 +40,32 @@ const WECHAT_WIN_SCRIPT = fileURLToPath(new URL('../../scripts/wechat_win.py', i
  *   probe: (msg: string) => void,
  * }} deps
  */
+/**
+ * W0-C：补写缺日只写日记，不跑整夜。
+ * 2026-12-07：原来 catchUpDiaries 对每个缺日调 runNightly；天级「已做过」判据一改，
+ * 21 个缺日会被放大成 21 轮全步骤。这里直接调 buildDiary（一天一次），一次 tick 最多补 limit 天。
+ */
+export async function catchUpDiaryDays(db, aid, opt = {}) {
+  const days = Array.isArray(opt.days) ? opt.days : []
+  const limit = Math.max(1, Math.min(5, Number(opt.limit == null ? 3 : opt.limit)))
+  const done = []
+  for (const day of days.slice(0, limit)) {
+    if (!hasDiaryMaterial(db, aid, day)) continue
+    try {
+      const built = await buildDiary(db, aid, day, {
+        summarize: opt.summarize || null,
+        late: 1,
+        chat: opt.chat || null,
+        v1: opt.v1 === true,
+      })
+      done.push({ day, built: built && built.text ? built.day : null, source: built ? built.source : null, pending: !!(built && built.pending) })
+    } catch (e) {
+      done.push({ day, error: String(e && e.message) })
+    }
+  }
+  return done
+}
+
 export function createWorkers(deps) {
   const { ensureDb, enabledAgentIds, summarizeForDiary, probe: __probe } = deps
 
@@ -154,7 +181,7 @@ export function createWorkers(deps) {
           if (String(getParam(d, aid, 'intent.nightly') || 'off') === 'on') {
             const sw = nightlySweep(d, aid, { days: 14 })
             __probe('intent-nightly(' + reason + ') aid=' + aid.slice(0, 8) + ' dormant=' + sw.dormant + ' orphans=' + sw.orphans + ' candidates=' + (sw.candidates || []).length + ' cycles=' + sw.cycles)
-            // 2026-11-30：夜间顺带清同父重复柱子（原来只有落树命中才合，历史柱没人收）。
+            // 2026-11-30：夜间顺带清同父重复柱子（原来只有挂树命中才合，历史柱没人收）。
             // 只动 main 边 + status，不删行；清单在 intent.merge.fold 事件里可撤。
             const mg = sweepMerges(d, aid, { threshold: 0.7 })
             __probe('intent-nightly-merge aid=' + aid.slice(0, 8) + ' groups=' + mg.groups + ' merged=' + mg.merged.length + ' skipped=' + mg.skipped)
@@ -182,11 +209,23 @@ export function createWorkers(deps) {
         } catch (e) { __probe('intent-nightly-err:' + (e && e.message)) }
         const days = dueDiaryDays(d, aid, { hour: DIARY_HOUR, backfillDays: DIARY_BACKFILL_DAYS })
         if (!days.length) continue
-        for (const day of days) {
-          // 那天的原文一句都没有（一直没开机）就不写：日记不编不存在的一天。
-          if (!hasDiaryMaterial(d, aid, day)) continue
-          const out = await runNightly(d, aid, { day, summarize })
-          __probe('nightly(' + reason + ') aid=' + aid.slice(0, 8) + ' day=' + day + ' late=' + (out.late === undefined ? '-' : out.late) + ' ms=' + (out.ms || 0) + ' diary=' + out.diary_day)
+        // 2026-12-07（W0-C）：缺日只补日记，不跑整夜。
+        // 原来每个缺日调 runNightly；天级「已做过」判据一改，就会把 21 个缺日放大成 21 轮全步骤。
+        // 开关 diary.catchup.entry 默认 on；关掉回旧行为（仍走 runNightly）。
+        const entryOn = String(getParam(d, aid, 'diary.catchup.entry') || 'on') !== 'off'
+        let caught = []
+        if (entryOn) {
+          const todo = days.filter((day) => hasDiaryMaterial(d, aid, day))
+          caught = await catchUpDiaryDays(d, aid, { days: todo, summarize, limit: 3 })
+          __probe('diary-catchup(' + reason + ') aid=' + aid.slice(0, 8) + ' todo=' + todo.length + ' done=' + caught.filter((x) => x.built).length)
+        }
+        if (!entryOn || !caught.length) {
+          for (const day of days) {
+            // 那天的原文一句都没有（一直没开机）就不写：日记不编不存在的一天。
+            if (!hasDiaryMaterial(d, aid, day)) continue
+            const out = await runNightly(d, aid, { day, summarize })
+            __probe('nightly(' + reason + ') aid=' + aid.slice(0, 8) + ' day=' + day + ' late=' + (out.late === undefined ? '-' : out.late) + ' ms=' + (out.ms || 0) + ' diary=' + out.diary_day)
+          }
         }
         // 巩固完记忆，顺手长一次「喜欢 / 讨厌」：自动、只增不减，模型没接上就一条都不长
         try {
@@ -623,6 +662,9 @@ export function createWorkers(deps) {
     if (causalJudgeBusy) return
     let d
     try { d = ensureDb() } catch { return }
+    // 2026-12-07：旧判边读冻结的冷热库、写 hev_*，已被因果库写（causalLinkTick，读 events_v2、写 ev2_*）取代；
+    // `event.causal.write=on` 现在只属于新 worker，旧 tick 不许再动，免得两边各写一套 id 进同一张边表。
+    try { if (String(getFlag(d, 'event.causal.write') || 'off') === 'on') return } catch { /* 读不到就照旧 */ }
     causalJudgeBusy = true
     try {
       // 从最近往前找「切完了但还没判」的那一天；一轮只判一天，防卡
@@ -689,6 +731,60 @@ export function createWorkers(deps) {
     if (causalJudgeTimer.unref) causalJudgeTimer.unref()
   }
 
+  // ---------------- 因果库写 worker（2026-12-07） ----------------
+  // 设计：docs/功能/1-记忆-读与联想/设计-因果库-存写读忘-2026-12-07.md §4。
+  // 开关 event.causal.write = off | on（默认 off）；件内另有 event.causal.intra = off | on。
+  // 只判「切事 v2 已收（doneAt）且早于本地今天」的天，按时间从早到晚、一次一天；
+  // 让路（主人刚说话 / 本地模型被占）就停，1 分钟后再来；模型没给出可用输出只记 fail，不写 rejected。
+
+  let causalLinkTimer = null
+  let causalLinkBusy = false
+
+  async function causalLinkTick(reason) {
+    if (causalLinkBusy) return
+    let d
+    try { d = ensureDb() } catch { return }
+    try { if (String(getFlag(d, 'event.causal.write') || 'off') !== 'on') return } catch { return }
+    causalLinkBusy = true
+    let again = false
+    try {
+      const L = await import('../modules/event_causal_link.js')
+      const intraOn = String(getFlag(d, 'event.causal.intra') || 'off') === 'on'
+      for (const aid of (enabledAgentIds(d) || [])) {
+        try { const n = L.sweepDangling(d, aid); if (n) __probe('causal-link-sweep n=' + n) } catch { /* 扫不动下次再扫 */ }
+        const days = L.daysToJudge(d, aid, { today: localDay(new Date()), limit: 1, intra: intraOn })
+        if (!days.length) continue
+        const canContinue = () => humanQuiet(d, aid)
+        // 测试可以注入假模型（deps.causalComplete）；生产走本地唯一通道
+        const complete = typeof deps.causalComplete === 'function' ? deps.causalComplete : L.localCompleteFor(d)
+        __probe('causal-link-start(' + reason + ') day=' + days[0])
+        const sum = await L.judgeDay(d, aid, days[0], { complete, canContinue })
+        let intra = null
+        if (intraOn && !sum.stopped) intra = await L.judgeIntraDay(d, aid, days[0], { complete, canContinue })
+        __probe('causal-link(' + days[0] + ') ' + JSON.stringify({ judged: sum.judged, skipped: sum.skipped, failed: sum.failed, calls: sum.calls, wrote: sum.wrote, byKind: sum.byKind, stopped: sum.stopped, intra: intra && { judged: intra.judged, wrote: intra.wrote, failed: intra.failed } }))
+        // 让路了、或这一天判完后还有别的天待判：1 分钟后接着来，不等半小时
+        if (sum.stopped || (intra && intra.stopped) || L.daysToJudge(d, aid, { today: localDay(new Date()), limit: 1, intra: intraOn }).length) again = true
+        break
+      }
+    } catch (e) {
+      __probe('causal-link-err(' + reason + '):' + (e && e.message))
+    } finally {
+      causalLinkBusy = false
+    }
+    if (again) {
+      const t = setTimeout(() => { causalLinkTick('next').catch(() => {}) }, 60 * 1000)
+      if (t.unref) t.unref()
+    }
+  }
+
+  function startCausalLinkWorker() {
+    // 启动后等 2 分钟（让切事 / 迁移先跑），之后每 30 分钟看一眼
+    const boot = setTimeout(() => { causalLinkTick('boot').catch(() => {}) }, 120 * 1000)
+    if (boot.unref) boot.unref()
+    causalLinkTimer = setInterval(() => { causalLinkTick('tick').catch(() => {}) }, 30 * 60 * 1000)
+    if (causalLinkTimer.unref) causalLinkTimer.unref()
+  }
+
   return {
     startExtractionWorker,
     startRelationWorker,
@@ -698,6 +794,7 @@ export function createWorkers(deps) {
     startWeChatInboxWorker,
     startEventCutWorker,
     startCausalJudgeWorker,
+    startCausalLinkWorker,
     /** 对话刚入队后立刻踢一脚，不等 30 秒轮询。 */
     kickExtractionTick: () => { runExtractionTick() },
     kickRelationReadTick: () => { runRelationReadTick() },
@@ -705,5 +802,7 @@ export function createWorkers(deps) {
     _wechatWinScript: () => WECHAT_WIN_SCRIPT,
     _wechatWinScriptExists: () => fs.existsSync(WECHAT_WIN_SCRIPT),
     _humanQuiet: (db, aid) => humanQuiet(db, aid),
+    _causalLinkTick: (reason) => causalLinkTick(reason),
+    _causalJudgeTick: (reason) => causalJudgeTick(reason),
   }
 }

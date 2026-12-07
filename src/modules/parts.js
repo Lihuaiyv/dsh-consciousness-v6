@@ -398,7 +398,7 @@ export const PARTS = [
     owner: 'src/modules/archive.js · appendTurn',
     files: ['src/modules/archive.js', 'src/modules/episode_fields.js'],
     entry: 'appendTurn / archiveFact / buildEpisode / buildDiary（src/modules/archive.js）；纪要的窄写口 setEpisodePoignancy（src/modules/episode_fields.js）；宿主接线：features 与夜间整理调它',
-    exam: { file: 'test/exam-archive.test.mjs', score: '37/37', note: '原文按轮去重 / 出生照只拍一次 / 纪要重复跑是更新 / 戳心度窄写口 / 日记读口 / 两个索引重建，37 道' },
+    exam: { file: 'test/exam-archive.test.mjs', score: '38/38', note: '原文按「轮 + 文本」去重（2026-12-07 W0-A：同轮不同文本留、同文本重放才去重）/ 出生照只拍一次 / 纪要重复跑是更新 / 戳心度窄写口 / 日记读口 / 两个索引重建，38 道' },
     assert: '表：fragments / raw_fts / fact_archive / fact_fts / episodes / diaries；读：listRaw / listFactArchive；回退：archive-before-part',
     swaps: [],
     rollback: { pointer: 'archive-before-part', note: '回退 = git checkout archive-before-part -- src/modules/parts.js src/modules/diary.js src/ports/ownership.js test/exam-archive.test.mjs docs/给人看的/零件-归档.md scripts/exam-sabotage-parts.mjs，再删 src/modules/episode_fields.js' },
@@ -707,7 +707,7 @@ export const PARTS = [
       'src/modules/motivation.js',
     ],
     entry: 'verifyPath / touchPath / readIntentLine / ensureIntentSchema（src/modules/intent.js）；submitPlan / rememberMotivationTurn / ensureMotivationSchema（src/modules/motivation.js）',
-    exam: { file: 'test/intent.test.mjs', score: '63/63', note: '空路径拒 / 写版落链 / 收口挂父 / 成环不写 / 读口有链才走，63 道' },
+    exam: { file: 'test/intent.test.mjs', score: '66/66', note: '空路径拒 / 写版落链 / 收口挂父 / 成环不写 / 读口有链才走，66 道' },
     assert: '表：intent / intent_edge / plan；读：verifyPath / touchPath / submitPlan；回退：motive-before-part',
     swaps: [],
     rollback: {

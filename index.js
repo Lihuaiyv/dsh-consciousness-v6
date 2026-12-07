@@ -31,7 +31,7 @@ import { recordScene } from './src/modules/confluence.js'
 import { recallEvents, buildEventLine } from './src/modules/event_recall.js'
 import { markSurfaced, markMentioned, tickWant, randomDrift, archiveSunk } from './src/modules/event_drift.js'
 // 2026-11-22 停用：心跳不再建事件底图（见 heartbeatLight 里那行注释）
-import { writeChatTurns, writeChatTurnRow } from './src/modules/turn_write.js'
+import { writeChatTurns, writeChatTurnRow, writeEmptyReplyRow } from './src/modules/turn_write.js'
 import { unifiedReadOn, pickReadLine } from './src/modules/read_port.js'
 import { seedRuleBindings } from './src/modules/artifacts.js'
 import { axisWords, mbtiPrompt } from './src/modules/traits.js'
@@ -421,6 +421,7 @@ try { hydrateFromRaw(db, aid) } catch { /* 重放失败不影响启动 */ }
     try { workers().startEventCutWorker() } catch { /* 切事 worker 起不来不影响启动 */ }
     // 判边跟着切事走：切事哪天 done 了，后台自己判那天，不等人开口（2026-11-17）
     try { workers().startCausalJudgeWorker() } catch { /* 判边 worker 起不来不影响启动 */ }
+    try { workers().startCausalLinkWorker() } catch { /* 因果库写 worker 起不来不影响启动（默认 event.causal.write=off，本来也不干活） */ }
     // 本地模型服务：2026-11-22 改成跟随 DSH 启动、隐藏窗口、常驻看门狗，并预热 14B 和语义模型。
     try { startLocalModels(db) } catch { /* 本地起不来不影响启动 */ }
     /* 2026-11-22 主人：宿主最近记录要跨重启——单独一张表，每次调用记一行。
@@ -1679,7 +1680,7 @@ let styleLines = []
 }
 
 // 一轮结束：assistant 正文 + 用户那句 → 记忆 / 情绪 / 驱力
-const pendingReply = new Map()
+const pendingReplies = new Map()
 const commitTimers = new Map()
 /** 回话那一刻的表达基准：commitTurn 是延迟跑的，不能到那时才读 levelCache（可能已被下一轮覆盖）。 */
 const pendingExpr = new Map()
@@ -1769,18 +1770,20 @@ async function runSummaryJob(db, aid, job) {
 
 function commitTurn(db, aid, sid, forcedTid = null) {
   const u = lastUser.get(sid)
-  const aText = pendingReply.get(sid)
+  // 2026-12-07（W0-A）：一轮可能有多段正文（工具调用前后各一段），按段攒；aText 只做整轮文本。
+  const aParts = pendingReplies.get(sid) || []
+  const aText = aParts.join('\n')
   // 2026-11-22 审查确认：这里原来直接读 lastTurnId。但 commitTurn 是回话后 1.2 秒才跑，
   // 如果这 1.2 秒里用户又说了下一句，preStep 已经把 lastTurnId 换成新号——上一轮就被记成新号，
   // 两轮同号，后一轮的摘要被判「这轮做过了」跳过。改成由设置定时器那刻把号快照下来传进来。
   // 2026-11-25：优先用「这句用户话自己记下的号」，其次 forcedTid，最后才回退 lastTurnId。
   const tid = userTurnId.get(sid) || forcedTid || lastTurnId.get(sid) || null
   const exprForResidue = pendingExpr.get(sid) || null
-  pendingReply.delete(sid)
+  pendingReplies.delete(sid)
   pendingExpr.delete(sid)
   const timer = commitTimers.get(sid)
   if (timer) { clearTimeout(timer); commitTimers.delete(sid) }
-  if (!u || !aText) return
+  if (!u || !aParts.length) return
   lastUser.delete(sid)
   userTurnId.delete(sid)
   // 2026-11-22 主人：这里原来把 turnId 也删了。一删，工具调用中间我每说完一段话，
@@ -1821,11 +1824,14 @@ function commitTurn(db, aid, sid, forcedTid = null) {
     if (!stranger) try {
       const uf = lastUserFragId.get(sid) || null
       lastUserFragId.delete(sid)
-      appendTurn(db, aid, {
-        sessionId: sid, role: 'assistant', text: aText, turnId: tid, at: now(), snapshot: sceneSnap,
-        // 回答接自那句问话：同一轮里最硬的一条边，不猜、不用模型。
-        antecedents: uf ? [uf] : null,
-      })
+      // 2026-12-07（W0-A）：一轮每段正文都落碎片。第一段带「接自那句问话」的边和状态截面，后面几段只追加。
+      for (let i = 0; i < aParts.length; i++) {
+        appendTurn(db, aid, {
+          sessionId: sid, role: 'assistant', text: aParts[i], turnId: tid, at: now(),
+          snapshot: i === 0 ? sceneSnap : null,
+          antecedents: i === 0 && uf ? [uf] : null,
+        })
+      }
     } catch { /* 原文失败不影响对话 */ }
     /* 事实库旧路径，已经停了（2026-11-22 主人定）。
        这里原来每轮把用户原话写一条 episode 进 memory_items（source=manual）。
@@ -2113,7 +2119,12 @@ pushTurn(aid, { role: 'user', text: t, at: now(), sessionId: sid })
       else if (heatMode === 'shadow') event(db, aid, 'memory.heat.shadow', { n: usedIds.length, ids: usedIds.slice(0, 20) })
     }
   } catch { /* 观测失败不影响对话 */ }
-  pendingReply.set(sid, reply)
+  // 2026-12-07（W0-A）：一轮里可能有多段正文（工具调用前后各说一段），按段攒起来，别只留最后一段。
+  {
+    const prevParts = pendingReplies.get(sid) || []
+    if (!prevParts.includes(reply)) prevParts.push(reply)
+    pendingReplies.set(sid, prevParts)
+  }
   // 固定这一轮的表达基准；commitTurn 延迟 1.2s，期间可能已经拼了下一轮。
   pendingExpr.set(sid, levelCache.get(aid) || null)
   const old = commitTimers.get(sid)
@@ -3082,6 +3093,15 @@ function hostSpec() {
             }
           } catch { /* 检查失败不影响这一轮 */ }
           captureTurn(db(), id, session, event)
+          // 2026-12-01：兜一句。宿主把这一轮结完了，账上却一行 agent 正文都没有时，
+          // 补一句最短的话并记 turn.empty（真机 21:00 那轮就是这么静默的：只有 reasoning，没有 text）。
+          try {
+            if (isTurnEnd(event)) {
+              const dE = db()
+              const tidE = lastTurnId.get(sid)
+              if (dE && id && tidE) writeEmptyReplyRow(dE, id, { turnId: tidE, conversationId: sid })
+            }
+          } catch { /* 兜底失败不影响对话 */ }
         }
       } catch { /* 单条事件失败不影响对话 */ }
       markStage('se:done:' + __evType)
@@ -3375,6 +3395,14 @@ function hostSpec() {
         getAid: () => initiatorAgentId(),
         param: gateParam(),
         findSessionsFile: () => findQQSessionsFile(),
+      }),
+      // 因果库的追问工具也会端出主人的事，同样的认人硬闸（2026-12-07）。
+      makeOwnerGuard({
+        getDb: () => ensureDb(),
+        getAid: () => initiatorAgentId(),
+        param: gateParam(),
+        findSessionsFile: () => findQQSessionsFile(),
+        tool: 'event_trace',
       }),
       // 只记账、不拒绝。motivation.on 关着时函数内部直接返回。用来看宿主写/命令过不过这扇门。
       makeNameProbeGuard({

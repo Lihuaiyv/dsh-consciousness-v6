@@ -128,11 +128,11 @@ export function appendTurn(db, aid, input = {}) {
   const fingerprint = [owner, sessionId, role, turnId || '', text, turnId ? '' : at].join('\u0001')
   const id = 'raw_' + crypto.createHash('sha1').update(fingerprint).digest('hex').slice(0, 20)
   if (turnId) {
-    // 有轮次号：同一轮同一角色只算一条。重放同一轮时轮次号不变，id 也稳。
-    // 不能按文本去重——问答里「好」「嗯」这种话，前后两轮说得一模一样是常事，
-    // 按文本去重会把真说过的第二句吃掉（conversations-p5 那条 4/6 就是这么来的）。
-    const same = db.prepare('SELECT id,seq FROM fragments WHERE session_id=? AND role=? AND turn_id=?')
-      .get(sessionId, role, turnId)
+    // 有轮次号：同一轮同一角色**同文本**才算重放。重放同一轮时轮次号不变，id 也稳。
+    // 2026-12-07（W0-A）：原来不看文本——一轮里第二段回话 / 用户连发第二句会被当重放直接扔掉（M-01/M-02）。
+    // 不能按文本去重到「跨轮」：问答里「好」「嗯」前后两轮说得一模一样是常事，所以 text 条件只加在 turn_id 相等的查询里。
+    const same = db.prepare('SELECT id,seq FROM fragments WHERE session_id=? AND role=? AND turn_id=? AND text=?')
+      .get(sessionId, role, turnId, text)
     if (same) return { id: same.id, seq: Number(same.seq), duplicate: true }
   } else {
     // 老调用方没给轮次号：沿用「同会话同角色同文本 3 秒内算重放」的老办法。

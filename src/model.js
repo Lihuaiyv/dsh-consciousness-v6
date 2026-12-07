@@ -182,7 +182,9 @@ class RulesAdapter {
   constructor() { this.name = 'rules' }
   available() { return true }
   async appraise(text) { return appraiseRules(text) }
-  async complete() { return JSON.stringify({ overlap: 'unknown', key: '', name: '', definition: '' }) }
+  // 2026-12-03（主人）：不兜底。以前这里写死返回一段 JSON，上层把它当模型说的话收下，
+  // 推链就落下一串假句子。现在直接报错，让调用方看见「没有模型」。
+  async complete() { throw new Error('llm-unavailable：没有可用模型（兜底不编造回答）') }
   async extract(turns) { return extractRules(turns) }
   async reply(ctx) { return composeRulesReply(ctx) }
   async chat() { return '{}' }
@@ -571,6 +573,9 @@ export class ModelPort {
 // 流式协议在 src/host/llm.js。这里只留「怎么取 ctx」和业务提示词。
 let hostLlmGetter = null
 export function attachHostLlm(getter) { hostLlmGetter = getter }
+
+/** 2026-12-03：给实验口用——把宿主 ctx 拿出来（拿不到就 null，调用方自己报不可用）。 */
+export function hostCtx() { try { return hostLlmGetter ? hostLlmGetter() : null } catch { return null } }
 
 const AP_LABELS = ['joy', 'peaceful', 'curious', 'calm', 'confused', 'lost', 'irritated', 'frustrated']
 const AP_PROMPT = "你是 OCC 情绪评价器。判断这句话对『接收它的意识体』的影响与反应，而不是判断说话人自己的情绪。scores 表示意识体的反应分布；另给一份 user_label/user_scores 表示说话人情绪（只供共情参考）。只输出 JSON：{\"scores\":{\"joy\":0.1,\"peaceful\":0.1,\"curious\":0.1,\"calm\":0.3,\"confused\":0.1,\"lost\":0.1,\"irritated\":0.1,\"frustrated\":0.1},\"goal_relevance\":0.5,\"goal_congruence\":0,\"agency\":\"self|other\",\"coping\":0.5,\"norm\":0,\"certainty\":0.6,\"novelty\":0.4,\"user_label\":\"joy|peaceful|curious|calm|confused|lost|irritated|frustrated\",\"user_scores\":{\"joy\":0.1,\"peaceful\":0.1,\"curious\":0.1,\"calm\":0.3,\"confused\":0.1,\"lost\":0.1,\"irritated\":0.1,\"frustrated\":0.1}}。label：只写一个，必须是你真认的那个——不许用分布糊过去。label_why：一句话说清为什么是它、为什么不是第二名（第二名叫什么也写出来）。scores 八个键都必须有，值为 0-1，和为 1，用来做对照；label 和 scores 的最大项不一致时，以 label 为准，但 label_why 要能解释这个差。agency：self=意识体做了什么，other=对方做了什么。"

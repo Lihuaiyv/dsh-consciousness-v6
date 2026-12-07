@@ -12,8 +12,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const src = path.join(__dirname, '..', 'src')
 
 // 写：INSERT / REPLACE / UPDATE / DELETE / 改表结构；读：FROM / JOIN
-const WRITE_RE = /\b(?:INSERT(?:\s+OR\s+REPLACE)?\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?|ALTER\s+TABLE|DROP\s+TABLE)\s+([a-zA-Z_][a-zA-Z0-9_]*)/gi
-const READ_RE = /\b(?:FROM|JOIN)\s+([a-zA-Z_][a-zA-Z0-9_]*)/gi
+// 2026-12-02：建表写的是 `CREATE TABLE IF NOT EXISTS ${INTENT_TABLE}`——表名在模板变量里，
+// 正则抓不到字面量，就会退回去把 IF 当成表名。现在把 `${VAR}` 也当一个 token 抓出来再跳过。
+const WRITE_RE = /\b(?:INSERT(?:\s+OR\s+REPLACE)?\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE)\s+(?:IF\s+NOT\s+EXISTS\s+)?(\$\{[^}]+\}|[a-zA-Z_][a-zA-Z0-9_]*)/gi
+const READ_RE = /\b(?:FROM|JOIN)\s+(\$\{[^}]+\}|[a-zA-Z_][a-zA-Z0-9_]*)/gi
 const SKIP = new Set(['select', 'set', 'values', 'where', 'and', 'or', 'on', 'as', 'left', 'right', 'inner', 'outer', 'cross'])
 
 function walk(dir, out = []) {
@@ -44,10 +46,12 @@ for (const file of files) {
   const writes = new Set()
   const reads = new Set()
   for (const m of text.matchAll(WRITE_RE)) {
+    if (String(m[1]).startsWith('${')) continue // 模板变量，静态扫不出表名
     const t = m[1].toLowerCase()
     if (!SKIP.has(t)) writes.add(t)
   }
   for (const m of text.matchAll(READ_RE)) {
+    if (String(m[1]).startsWith('${')) continue // 模板变量，静态扫不出表名
     const t = m[1].toLowerCase()
     if (!SKIP.has(t)) reads.add(t)
   }

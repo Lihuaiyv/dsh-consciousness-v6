@@ -1,6 +1,6 @@
 // 三档善判定（2026-11-30）
 import assert from 'node:assert/strict'
-import { TIERS, isTier, tierDistance, tierStepOk, buildTierPrompt, parseTier, judgeTier } from '../src/modules/intent_tier.js'
+import { TIERS, isTier, tierDistance, tierStepOk, buildTierPrompt, parseTier, judgeTier, climbTierVerdict, pickBackfillTiers } from '../src/modules/intent_tier.js'
 
 let pass = 0
 function test(name, fn) {
@@ -93,6 +93,68 @@ await testAsync('模型抛错不崩', async () => {
   const r = await judgeTier({ texts: ['x'], complete: async () => { throw new Error('boom') } })
   assert.equal(r.ok, false)
   assert.ok(String(r.reason).startsWith('judge-throw'))
+})
+
+// ---- 2026-12-02：终极那句固定为最高终结层（不是一层） ----
+test('根是固定最高的终结层：它自己的判档不参与比较', () => {
+  const seq = [
+    { tier: 'physical', root: true }, // 模型把根误判成物理
+    { tier: 'ethical' },
+    { tier: 'psychological' },
+    { tier: 'physical' },
+  ]
+  assert.equal(climbTierVerdict(seq, { wantRoot: true }).ok, true)
+})
+
+test('根不顶替伦理层：缺伦理照样 incomplete', () => {
+  const seq = [{ tier: 'ethical', root: true }, { tier: 'psychological' }, { tier: 'physical' }]
+  const v = climbTierVerdict(seq, { wantRoot: true })
+  assert.equal(v.ok, false)
+  assert.equal(v.reason, 'tier-incomplete')
+  assert.deepEqual(v.missing, ['ethical'])
+})
+
+test('两段链挂根：缺层，不是跳档', () => {
+  const seq = [{ tier: 'physical', root: true }, { tier: 'physical' }]
+  const v = climbTierVerdict(seq, { wantRoot: true })
+  assert.equal(v.ok, false)
+  assert.equal(v.reason, 'tier-incomplete')
+})
+
+test('根不占同档层数', () => {
+  const seq = [{ tier: 'ethical', root: true }, { tier: 'ethical' }, { tier: 'ethical' }, { tier: 'ethical' }]
+  assert.equal(climbTierVerdict(seq, { maxPer: 3 }).ok, true)
+})
+
+// ---- 2026-12-02：后补写档不再整条丢 ----
+test('后补档回头：只丢接不上的那段，别的照写', () => {
+  const r = pickBackfillTiers(['physical', 'psychological', 'physical', 'ethical'])
+  assert.deepEqual(r.tiers, ['physical', 'psychological', null, 'ethical'])
+  assert.deepEqual(r.dropped, [2])
+})
+
+test('后补档未知段：跳过，不打断后面', () => {
+  const r = pickBackfillTiers(['physical', 'unknown', 'psychological'])
+  assert.deepEqual(r.tiers, ['physical', null, 'psychological'])
+  assert.deepEqual(r.dropped, [])
+})
+
+test('后补档一次跳两档：只丢跳的那段', () => {
+  const r = pickBackfillTiers(['physical', 'ethical'])
+  assert.deepEqual(r.tiers, ['physical', null])
+  assert.deepEqual(r.dropped, [1])
+})
+
+test('关掉 partial 就回到旧行为：整条不写', () => {
+  const r = pickBackfillTiers(['physical', 'psychological', 'physical'], { partial: false })
+  assert.equal(r.tiers, null)
+  assert.equal(r.skipped, 'tier-order')
+})
+
+test('全单调时一段都不丢', () => {
+  const r = pickBackfillTiers(['physical', 'physical', 'psychological', 'ethical'])
+  assert.deepEqual(r.dropped, [])
+  assert.deepEqual(r.tiers, ['physical', 'physical', 'psychological', 'ethical'])
 })
 
 console.log('\n通过 ' + pass + ' 项')

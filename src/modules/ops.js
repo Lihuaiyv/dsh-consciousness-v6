@@ -128,8 +128,14 @@ export function purgeExpired(db) {
     const pre = m.id + ':'
     try { db.prepare('DELETE FROM fact_fts WHERE id IN (SELECT id FROM fact_archive WHERE memory_id=? OR substr(memory_id,1,?)=?)').run(m.id, pre.length, pre) } catch { /* 老库没有存根 */ }
     try { db.prepare('DELETE FROM fact_archive WHERE memory_id=? OR substr(memory_id,1,?)=?').run(m.id, pre.length, pre) } catch { /* 老库没有存根 */ }
-    // 时效索引也只增不删的例外之一：单条硬删
-    try { db.prepare('DELETE FROM memory_timeline WHERE memory_id=?').run(m.id) } catch { /* 老库没有时效索引 */ }
+    // 时效索引也只增不删的例外之一：单条硬删。
+    // 2026-12-07（W0-D）：HIDE / UNHIDE 的时效记录是「谁被藏过」的唯一证据，不跟着正文一起删。
+    // 开关 purge.keep_hide 默认 on；off 回旧行为（连记录一起删）。
+    const keepHide = String(getFlag(db, 'purge.keep_hide') || 'on') !== 'off'
+    try {
+      if (keepHide) db.prepare("DELETE FROM memory_timeline WHERE memory_id=? AND op NOT IN ('HIDE','DELETE')").run(m.id)
+      else db.prepare('DELETE FROM memory_timeline WHERE memory_id=?').run(m.id)
+    } catch { /* 老库没有时效索引 */ }
     // 记忆硬删了，挂在它上面的开环也一起清，否则会指着一条不存在的记忆。
     try { db.prepare('DELETE FROM open_loops WHERE memory_id=?').run(m.id) } catch { /* 老库没有开环 */ }
     db.prepare('DELETE FROM memory_items WHERE id=?').run(m.id)

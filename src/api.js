@@ -183,7 +183,7 @@ async function finishRoutes(db, out) {
 async function dispatch(db, method, path, body, role, bound) {
   const write = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
   // 只读性质的 POST 不需要幂等键：/pack、事件流，以及本地模型实验口（它只调模型，不写业务表）。
-  const readOnlyPost = path.endsWith('/pack') || path.endsWith('/events/stream') || path === '/local/exp' || path === '/local/status' || path === '/local/live'
+  const readOnlyPost = path.endsWith('/pack') || path.endsWith('/events/stream') || path === '/local/exp' || path === '/local/status' || path === '/local/live' || path === '/local/host-exp' || path === '/local/embed'
   const key = body.__idempotencyKey
   if (write && !readOnlyPost && !key) err(400, 'INVALID_ARGUMENT', '写命令必须带 Idempotency-Key')
   if (write && key) {
@@ -263,6 +263,42 @@ async function routes(db, method, path, body, role, bound) {
       throw e
     }
     return { ok: true, ...out }
+  }
+  // 2026-12-03：宿主实验口——按指定思考档跑一次宿主模型，回原文和统计。
+  // 为什么要有：宿主模型调用只在插件进程里通，外部脚本进不去；要做「off / high / max 同一段输入」的对照，
+  // 只能由插件代跑。它走云端宿主，不排本地队列，也不写任何业务表。
+  // 用法：POST /dsh-consciousness/api
+  //   { token:'user', method:'POST', path:'/local/host-exp',
+  //     body:{ system:'', text:'...', maxTokens:3000, reasoningEffort:'off' } }
+  if (method === 'POST' && path === '/local/host-exp') {
+    const text = String(body.text || body.prompt || '')
+    if (!text.trim()) err(400, 'INVALID_ARGUMENT', 'text 不能为空')
+    const { hostChat } = await import('./host/llm.js')
+    const { hostCtx } = await import('./model.js')
+    const ctx = hostCtx()
+    if (!ctx) err(503, 'UNAVAILABLE', '宿主模型不可用')
+    const stats = {}
+    const t0 = Date.now()
+    const outText = await hostChat(ctx, {
+      system: String(body.system || ''),
+      text,
+      maxTokens: Number(body.maxTokens) || 2000,
+      temperature: body.temperature == null ? 0.2 : Number(body.temperature),
+      reasoningEffort: String(body.reasoningEffort || ''),
+      stats,
+    })
+    return { ok: true, text: String(outText || ''), ms: Date.now() - t0, stats }
+  }
+  // 2026-12-03：向量实验口——给一批句子出向量，外部脚本做「语义 + 时间」聚类用。
+  // 走同一条本地通道（gatewayEmbed），不另起进程、不直连 11434。
+  // 用法：POST /dsh-consciousness/api
+  //   { token:'user', method:'POST', path:'/local/embed', body:{ texts:['…','…'] } }
+  if (method === 'POST' && path === '/local/embed') {
+    const texts = Array.isArray(body.texts) ? body.texts.map((x) => String(x || '')).filter(Boolean) : [String(body.text || '')].filter(Boolean)
+    if (!texts.length) err(400, 'INVALID_ARGUMENT', 'texts 不能为空')
+    const { gatewayEmbed } = await import('./modules/local_gateway.js')
+    const vecs = await gatewayEmbed(db, texts, { label: 'embed:exp' })
+    return { ok: true, n: vecs.length, dim: vecs[0] ? vecs[0].length : 0, vecs }
   }
   // 2026-11-13 B2：手动触发「一天批量切事」。
   // 为什么要有：模型调用只在插件进程里通；worker 又是半小时一跳，做一次对照要干等。

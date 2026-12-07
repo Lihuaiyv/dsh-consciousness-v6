@@ -1,0 +1,292 @@
+/**
+ * 因果库·读（2026-12-07）：一句话 → 种子件 → 沿边走 → 一句线 / 追问回执。
+ * 设计：docs/功能/1-记忆-读与联想/设计-因果库-存写读忘-2026-12-07.md §5、§7。
+ *
+ * 全部是算法，不调模型。红线：
+ *   - 所有查询 JOIN events_v2 两端（悬空边自动没了）；
+ *   - HIDE 读时过滤（共用 visibility.forgottenTurnIds，不写库，解除即恢复）；
+ *   - 只读 confirmed / weak 且没封口的边；
+ *   - 没有种子 / 没有边 → 返回空，不编；「没有出边」说成「记到这儿」，不说「结束了」；
+ *   - 不做传递闭包，最多 2 跳；因最多 4 个、并列、不融合。
+ */
+import { CAUSAL, cuesOf, dfWeight, aliveScore, liveEdges, intraEdgesOf } from './event_causal_link.js'
+import { forgottenTurnIds } from './visibility.js'
+
+export const READ = { budget: 200, traceBudget: 600, maxCauses: 4, maxHops: 2, relatedMax: 2, hideRatio: 0.5, minAgeMin: 30, idleAlive: 0.3 }
+
+const extraOf = (r) => { try { return JSON.parse((r && r.extra) || '{}') || {} } catch { return {} } }
+const clip = (s, n) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n)
+const reasonOf = (e) => { try { return JSON.parse((e && e.reason) || '{}') || {} } catch { return {} } }
+const q = (s) => `「${s}」`
+/** 句末标点去掉（拼句时统一加「。」，免得出现「。。」）。 */
+const tidy = (s) => String(s || '').replace(/[。．.;；，,！!？?\s]+$/, '')
+/** 模型写的理由里常带「A / B」（判的时候的代号），读给人听没有意义——带代号的整句不要。 */
+const cleanWhy = (s, n = 40) => { const t = tidy(clip(s, n)); return /(^|[^A-Za-z])[AB]([^A-Za-z]|$)/.test(t) ? '' : t }
+
+/* ---------------- HIDE ---------------- */
+
+/** 一件是不是不可见：它的 turn 被忘掉的比例 ≥ hideRatio。没有 turn 的件当可见。 */
+export function eventHidden(db, aid, id, forgotten, ratio = READ.hideRatio) {
+  if (!forgotten || !forgotten.size) return false
+  const turns = db.prepare(`SELECT DISTINCT f.turn_id t FROM event_members m JOIN fragments f ON f.id=m.fragment_id
+    WHERE m.event_id=? AND f.agent_id=? AND f.turn_id IS NOT NULL AND f.turn_id<>''`).all(id, aid).map((r) => String(r.t))
+  if (!turns.length) return false
+  return turns.filter((t) => forgotten.has(t)).length / turns.length >= ratio
+}
+
+/** 一条边的证据碎片所在的 turn 是不是被忘了。reason.frag 空（没核验过）当可见。 */
+export function edgeHidden(db, edge, forgotten) {
+  if (!forgotten || !forgotten.size) return false
+  const frag = reasonOf(edge).frag
+  if (!frag) return false
+  const r = db.prepare('SELECT turn_id t FROM fragments WHERE id=?').get(frag)
+  return !!(r && r.t && forgotten.has(String(r.t)))
+}
+
+/* ---------------- 种子 ---------------- */
+
+/**
+ * 在 events_v2 上用抓手（cues + anchors）撞这句话：整词命中、稀有度加权（df 越大越不值钱）。
+ * 刚结束 minAgeMin 分钟内的件不算（那是复述，不是想起）。返回按分数从高到低。
+ */
+export function seedsV2(db, aid, text, { nowMs = Date.now(), limit = 3, minAgeMin = READ.minAgeMin, forgotten = null } = {}) {
+  const t = String(text || '').trim()
+  if (!t) return []
+  let rows = []
+  try { rows = db.prepare('SELECT id, title, day, start_at, end_at, status, cues, extra FROM events_v2 WHERE agent_id=?').all(aid) } catch { return [] }
+  const df = new Map()
+  const cueMap = new Map()
+  for (const r of rows) {
+    const cs = cuesOf(r)
+    cueMap.set(r.id, cs)
+    for (const c of new Set(cs)) df.set(c, (df.get(c) || 0) + 1)
+  }
+  const out = []
+  for (const r of rows) {
+    const age = (nowMs - Date.parse(r.end_at)) / 60000
+    if (Number.isFinite(age) && age < minAgeMin) continue
+    const hits = []
+    let score = 0
+    for (const c of cueMap.get(r.id)) {
+      if (!t.includes(c)) continue
+      if (hits.some((h) => h.includes(c))) continue
+      const w = dfWeight(df.get(c) || 1)
+      if (w <= 0) continue
+      score += w
+      hits.push(c)
+    }
+    if (score > 0) out.push({ id: r.id, title: r.title, score, hits, end_at: r.end_at })
+  }
+  out.sort((a, b) => b.score - a.score || String(b.end_at).localeCompare(String(a.end_at)))
+  const fg = forgotten || forgottenTurnIds(db, aid)
+  return out.filter((s) => !eventHidden(db, aid, s.id, fg)).slice(0, limit)
+}
+
+/* ---------------- 走边 ---------------- */
+
+/** 取一批件的行（只取存在的）。 */
+function loadEvents(db, aid, ids) {
+  const out = new Map()
+  const list = [...new Set(ids)]
+  for (let i = 0; i < list.length; i += 200) {
+    const part = list.slice(i, i + 200)
+    const ph = part.map(() => '?').join(',')
+    for (const r of db.prepare(`SELECT id, session_id, day, start_at, end_at, title, summary, status, extra FROM events_v2 WHERE agent_id=? AND id IN (${ph})`).all(aid, ...part)) out.set(r.id, r)
+  }
+  return out
+}
+
+const score = (e) => Math.abs(Number(e.pull) || 0) * (Number(e.confidence) || 0)
+
+/**
+ * 沿边走：返回结构化的「线」。
+ * { seed, causes:[{ev,edge}], down:[{ev,edge}]（强边，最多 2 跳）, related:[{ev,edge}], closedBy:{ev,edge}|null,
+ *   conflicts:[{ev,edge}], inside:[{why,kind}], now:{ev,idle}, openEnd:boolean, edgeIds:[…] }
+ */
+export function traceOf(db, aid, seedId, { nowMs = Date.now(), forgotten = null, edges = null, params = {} } = {}) {
+  const P = { ...READ, ...params }
+  const fg = forgotten || forgottenTurnIds(db, aid)
+  const all = (edges || liveEdges(db, aid)).filter((e) => !edgeHidden(db, e, fg))
+  // 要取的件：种子的一跳邻居（两个方向）+ 这些邻居的出边另一头（第二跳往后）
+  const near = new Set([seedId])
+  for (const e of all) if (e.from_id === seedId || e.to_id === seedId) { near.add(e.from_id); near.add(e.to_id) }
+  const ids = new Set(near)
+  for (const e of all) if (near.has(e.from_id)) ids.add(e.to_id)
+  const evs = loadEvents(db, aid, [...ids])
+  const seed = evs.get(seedId)
+  if (!seed || eventHidden(db, aid, seedId, fg)) return null
+  const strongOut = (id) => all.filter((e) => e.from_id === id && CAUSAL.includes(e.kind) && e.kind !== 'contradict' && e.direction === 'forward' && e.status === 'confirmed')
+  const hop1 = strongOut(seedId)
+  const visible = (id) => evs.has(id) && !eventHidden(db, aid, id, fg)
+
+  const causes = all
+    .filter((e) => e.to_id === seedId && CAUSAL.includes(e.kind) && e.kind !== 'contradict' && e.direction === 'forward' && e.status === 'confirmed' && visible(e.from_id))
+    .sort((a, b) => score(b) - score(a)).slice(0, P.maxCauses).map((e) => ({ ev: evs.get(e.from_id), edge: e }))
+
+  // 往后：每跳取最重的一条强出边，最多 2 跳；不回头（不成环、不做闭包）
+  const down = []
+  const seen = new Set([seedId])
+  let cur = seedId
+  for (let hop = 0; hop < P.maxHops; hop++) {
+    const outs = strongOut(cur).filter((e) => !seen.has(e.to_id) && visible(e.to_id)).sort((a, b) => score(b) - score(a))
+    if (!outs.length) break
+    const e = outs[0]
+    down.push({ ev: evs.get(e.to_id), edge: e })
+    seen.add(e.to_id)
+    cur = e.to_id
+  }
+
+  const closedEdge = hop1.filter((e) => (e.kind === 'revise' || e.kind === 'resolve') && visible(e.to_id)).sort((a, b) => score(b) - score(a))[0]
+  const closedBy = closedEdge ? { ev: evs.get(closedEdge.to_id), edge: closedEdge } : null
+
+  const conflicts = all
+    .filter((e) => e.kind === 'contradict' && (e.from_id === seedId || e.to_id === seedId) && (!e.resolution || e.resolution === 'suspended'))
+    .map((e) => ({ ev: evs.get(e.from_id === seedId ? e.to_id : e.from_id), edge: e }))
+    .filter((c) => c.ev && visible(c.ev.id))
+
+  // 没有强出边：related 里时间在它之后的，兜底（措辞写明没证据是因果）
+  let related = []
+  if (!down.length) {
+    related = all
+      .filter((e) => e.kind === 'related' && (e.from_id === seedId || e.to_id === seedId))
+      .map((e) => ({ ev: evs.get(e.from_id === seedId ? e.to_id : e.from_id), edge: e }))
+      .filter((r) => r.ev && visible(r.ev.id) && String(r.ev.start_at) > String(seed.start_at))
+      .sort((a, b) => score(b.edge) - score(a.edge) || String(b.ev.start_at).localeCompare(String(a.ev.start_at)))
+      .slice(0, P.relatedMax)
+  }
+
+  const inside = intraEdgesOf(db, aid, seedId).filter((e) => !edgeHidden(db, e, fg)).slice(0, 2).map((e) => ({ why: clip(reasonOf(e).why, 40), kind: e.kind }))
+
+  const last = down.length ? down[down.length - 1].ev : seed
+  const idle = aliveScore(last, nowMs) < P.idleAlive
+  const openEnd = !down.length && !closedBy
+  const edgeIds = [...causes.map((c) => c.edge.id), ...down.map((d) => d.edge.id), ...related.map((r) => r.edge.id), ...conflicts.map((c) => c.edge.id)]
+  return { seed, causes, down, related, closedBy, conflicts, inside, now: { ev: last, idle }, openEnd, edgeIds }
+}
+
+const isEmptyTrace = (t) => !t || (!t.causes.length && !t.down.length && !t.related.length && !t.conflicts.length && !t.inside.length)
+
+/* ---------------- 成句 ---------------- */
+
+const AFTER = {
+  cause: (y) => `后来引出${q(y)}`,
+  enable: (y) => `后来铺出${q(y)}`,
+  prevent: (y) => `后来${q(y)}被挡住了`,
+  revise: (y) => `后来又看到${q(y)}补了一层`,
+  resolve: (y) => `${q(y)}把它收了口`,
+}
+
+/**
+ * 一句线（≤budget 字）。超了按顺序砍：事内转折 → related → 第二跳 → 多余的因 → 最后硬截。
+ * 什么都没有 → 空串（不出）。
+ */
+export function lineOf(trace, { budget = READ.budget } = {}) {
+  if (isEmptyTrace(trace)) return { text: '', chars: 0 }
+  const build = ({ inside = true, related = true, hop2 = true, causes = trace.causes.length }) => {
+    const parts = []
+    const me = q(trace.seed.title)
+    const cs = trace.causes.slice(0, causes)
+    // 线总是点名它说的是哪件事：独立注入时前面没有别的句子交代「这件事」是谁
+    if (cs.length === 1) {
+      const why = cleanWhy(reasonOf(cs[0].edge).why, 30)
+      parts.push(`${me}是接着${q(cs[0].ev.title)}来的${why ? '——' + why : ''}`)
+    } else if (cs.length > 1) parts.push(`${me}的因有${cs.length}个：${cs.map((c) => q(c.ev.title)).join('')}`)
+    if (trace.down.length) {
+      const d0 = trace.down[0]
+      let s = (AFTER[d0.edge.kind] || AFTER.cause)(d0.ev.title)
+      if (hop2 && trace.down.length > 1) s += `，再往后是${q(trace.down[1].ev.title)}`
+      parts.push(s)
+    }
+    if (trace.conflicts.length) parts.push(`未统一：${q(trace.seed.title)}与${trace.conflicts.map((c) => q(c.ev.title)).join('、')}`)
+    if (related && trace.related.length) parts.push(`接着有${trace.related.map((r) => q(r.ev.title)).join('')}（没证据说是它引出来的）`)
+    if (trace.openEnd) parts.push(trace.now.idle ? '记到这儿，之后搁着了' : '记到这儿，后面没记下直接的后续')
+    if (inside && trace.inside.length) { const w = [...new Set(trace.inside.map((i) => cleanWhy(i.why)).filter(Boolean))]; if (w.length) parts.push(`中途：${w.join('；')}`) }
+    if (parts.length && !parts[0].includes(me)) parts[0] = `${me}：${parts[0]}`
+    const body = parts.map(tidy).filter(Boolean)
+    return body.join('。') + (body.length ? '。' : '')
+  }
+  const tries = [
+    {}, { inside: false }, { inside: false, related: false }, { inside: false, related: false, hop2: false },
+    { inside: false, related: false, hop2: false, causes: Math.min(2, trace.causes.length) },
+    { inside: false, related: false, hop2: false, causes: Math.min(1, trace.causes.length) },
+  ]
+  let body = ''
+  for (const t of tries) { body = build(t); if (body.length + 2 <= budget) break }
+  if (!body) return { text: '', chars: 0 }
+  let text = `（${body}）`
+  if (text.length > budget) text = text.slice(0, Math.max(1, budget - 2)) + '…）'
+  return { text, chars: text.length }
+}
+
+/** 追问回执（event_trace 工具用）：ask = why | after | settled | open | all。≤traceBudget 字。 */
+export function traceText(trace, { ask = 'all', budget = READ.traceBudget } = {}) {
+  if (!trace) return '没找到这件事（或它已被忘记）。'
+  const L = []
+  L.push(`${q(trace.seed.title)}（${String(trace.seed.day || '').slice(5)}${trace.seed.status ? '，' + trace.seed.status : ''}）`)
+  const want = (k) => ask === 'all' || ask === k
+  if (want('why')) {
+    if (trace.causes.length) {
+      L.push('因（并列，不融合）：')
+      for (const c of trace.causes) L.push(`- ${q(c.ev.title)}｜${c.edge.kind}｜${clip(c.edge.evidence, 40)}`)
+    } else L.push('因：没找到直接证据（不等于没有）。')
+    if (trace.inside.length) L.push('事内转折：' + trace.inside.map((i) => `${i.kind}｜${i.why}`).join('；'))
+  }
+  if (want('after')) {
+    if (trace.down.length) for (const d of trace.down) L.push(`后来：${(AFTER[d.edge.kind] || AFTER.cause)(d.ev.title)}｜${clip(extraOf(d.ev).result, 40)}`)
+    else if (trace.related.length) L.push('接着有（没证据说是它引出来的）：' + trace.related.map((r) => q(r.ev.title)).join(''))
+    else L.push('后来：记到这儿，没记下直接的后续。')
+  }
+  if (want('settled')) {
+    if (trace.closedBy) L.push(`收口：${(AFTER[trace.closedBy.edge.kind] || AFTER.resolve)(trace.closedBy.ev.title)}`)
+    else if (trace.conflicts.length) L.push('未统一：' + trace.conflicts.map((c) => q(c.ev.title)).join('、'))
+    else L.push('收口：没记到收口，不等于还开着。')
+  }
+  if (want('open')) {
+    const idle = trace.now.idle
+    L.push(`现在到哪：${q(trace.now.ev.title)}${idle ? '（已搁着）' : ''}${trace.conflicts.length ? '；有未统一的对立说法' : ''}`)
+  }
+  let s = L.join('\n')
+  if (s.length > budget) s = s.slice(0, budget - 1) + '…'
+  return s
+}
+
+/* ---------------- 入口 ---------------- */
+
+/**
+ * 一句话 → 一句线。依次试前 3 个种子，取第一个有线可出的。
+ * 返回 { text, chars, seed, edgeIds } ；没有就 { text:'' }。
+ */
+export function readLineV2(db, aid, text, { nowMs = Date.now(), budget = READ.budget, forgotten = null } = {}) {
+  const fg = forgotten || forgottenTurnIds(db, aid)
+  const edges = liveEdges(db, aid)
+  if (!edges.length) return { text: '', chars: 0 }
+  for (const s of seedsV2(db, aid, text, { nowMs, forgotten: fg })) {
+    const tr = traceOf(db, aid, s.id, { nowMs, forgotten: fg, edges })
+    if (isEmptyTrace(tr)) continue
+    const l = lineOf(tr, { budget })
+    if (l.text) return { text: l.text, chars: l.chars, seed: s.id, edgeIds: tr.edgeIds, hits: s.hits }
+  }
+  return { text: '', chars: 0 }
+}
+
+/** 记一条读口账（events 表）；记不上不影响读。 */
+export function recordInject(db, aid, r, { channel = 'chat' } = {}) {
+  try {
+    db.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run('evt_' + Math.random().toString(36).slice(2, 12), aid, 'event.causal.inject', JSON.stringify({ seed: r.seed, edges: r.edgeIds || [], chars: r.chars, channel }), new Date().toISOString())
+  } catch { /* 只记账 */ }
+}
+
+/** event_trace 工具：query（一句话）或 eventId，ask 问法。返回 { ok, text }。 */
+export function eventTrace(db, aid, { query = '', eventId = '', ask = 'all', nowMs = Date.now(), forgotten = null } = {}) {
+  const fg = forgotten || forgottenTurnIds(db, aid)
+  let id = String(eventId || '').trim()
+  let hits = []
+  if (!id && String(query || '').trim()) {
+    const s = seedsV2(db, aid, query, { nowMs, forgotten: fg, minAgeMin: 0 })
+    if (s.length) { id = s[0].id; hits = s }
+  }
+  if (!id) return { ok: false, text: '没撞上任何一件事（换个说法，或给 event_id）。' }
+  const tr = traceOf(db, aid, id, { nowMs, forgotten: fg })
+  const text = traceText(tr, { ask: ['why', 'after', 'settled', 'open', 'all'].includes(ask) ? ask : 'all' })
+  return { ok: !!tr, text: hits.length > 1 ? text + `\n（还撞上了：${hits.slice(1, 3).map((h) => q(h.title)).join('')}）` : text, seed: id }
+}

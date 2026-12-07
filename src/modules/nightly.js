@@ -124,7 +124,10 @@ export async function runNightly(db, aid, opt = {}) {
   let repair = null
   let rewriteOld = null
   const late = localDay(new Date()) === day ? 0 : 1
-  if (wm) {
+  // 2026-12-03（主人）：工作模式继续当旧东西的阀门，但日记这一格单独放行——
+  // 「过日子」的那一笔不该跟着那些旧加工一起停。memory.diary.in_work=off 回老行为。
+  const diaryWorkOff = wm && String(getParam(db, aid, 'memory.diary.in_work') || 'on') === 'off'
+  if (diaryWorkOff) {
     push('diary', { ok: true, skipped: 'work' })
   } else try {
     const ropts = {}
@@ -490,6 +493,12 @@ export async function runNightly(db, aid, opt = {}) {
 
   // skipped 的步骤不算失败：没材料/没模型/阈值没到，是正常跳过，不是夜巡坏了
   const ok = steps.every((s) => s.ok !== false || !!s.skipped)
+  // 2026-12-07（W0-B）：把「真跑了 / 跳过了 / 因工作模式跳过」分开记一笔。
+  // 原来 ok=1 看不出整条链空转；_summary 只进 steps，不改天级「已做过」判据。
+  const real = steps.filter((s) => s.ok !== false && !s.skipped).length
+  const skipped = steps.filter((s) => !!s.skipped).length
+  const workSkipped = steps.filter((s) => s.skipped === 'work').length
+  steps.push({ step: '_summary', real, skipped, work_skipped: workSkipped })
   const ms = Date.now() - t0
   // 步骤日志别截断：以前这行是 JSON.stringify(steps).slice(0, 2000)，
   // 三十几步里日记、人格扫描那几个对象一大，JSON 就在中间被砍断——
@@ -501,7 +510,7 @@ export async function runNightly(db, aid, opt = {}) {
       .run(nid('csl_'), aid, day, now(), JSON.stringify(steps), ok ? 1 : 0, ms)
   } catch { /* 记账失败不影响巩固结果 */ }
 
-  return { day, skipped: false, steps, ok, ms, episodes, late, diary_day: diary ? diary.day : null }
+  return { day, skipped: false, steps, ok, ms, late, diary_day: diary ? diary.day : null }
 }
 
 // 日记口吻词表已经随 narrativeEvidence 一起删掉（v2 起并入 persona_scan）。

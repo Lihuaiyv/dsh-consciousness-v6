@@ -43,7 +43,7 @@ import { workDigestEnabled } from './modules/memory_switch.js'
 // D1：非网页通道也要能「自己想起」——和网页共用事件联想与浮现记账。
 import { recallEvents, buildEventLine } from './modules/event_recall.js'
 // 大因果体读路径（2026-11-17）：种子之后看一眼这条线。开关事件 causal.inject 默认 off。
-import { readLine, intentOf } from './modules/event_causal.js'
+import { readLineV2, recordInject } from './modules/event_causal_read.js'
 import { markSurfaced, markMentioned } from './modules/event_drift.js'
 import { collectCandidates, pickOne } from './modules/candidate_pool.js'
 import { unifiedReadOn, pickReadLine } from './modules/read_port.js'
@@ -205,27 +205,24 @@ export function eventLineForTurn(db, aid, text, { channel = 'chat' } = {}) {
     }
     const hit = recallEvents(db, aid, String(text || ''), { limit: 1 })
     const one = hit && hit.ok && hit.items && hit.items.length ? hit.items[0] : null
-    if (!one) return ''
-    const budget = Number(getParam(db, aid, 'event.inject.budget')) || 400
-    const built = buildEventLine(one, budget)
-    if (!built.text) return ''
-    // 大因果体读路径（2026-11-17，按定稿 §6）：种子照旧，之后顺手看一眼它所在的那条线。
+    // 因果库读路径（2026-12-07，设计-因果库-存写读忘 §5）：种子在 events_v2 上自己撞，
+    // 和旧事件联想（只认冻结的 hot_events）互不依赖——旧联想没撞上，新种子照样能单独出一句线。
     // 开关 event.causal.inject 默认 off——关着时这段一行都不跑，行为和以前完全一样。
     let causalLine = ''
     try {
       if (String(getFlag(db, 'event.causal.inject') || 'off') === 'on') {
-        const intent = intentOf(String(text || ''))
-        const r = readLine(db, aid, one.id, { intent, budget: 200 })
-        if (r && r.text) {
-          causalLine = '\n' + r.text
-          try { event(db, aid, 'event.causal.inject', { id: one.id, chars: r.text.length, intent, channel }) } catch { /* 只记账 */ }
-        }
+        const r = readLineV2(db, aid, String(text || ''), { budget: Number(getParam(db, aid, 'event.causal.budget')) || 200 })
+        if (r && r.text) { causalLine = r.text; recordInject(db, aid, r, { channel }) }
       }
     } catch { /* 线读不出来不影响事件行 */ }
+    if (!one) return causalLine
+    const budget = Number(getParam(db, aid, 'event.inject.budget')) || 400
+    const built = buildEventLine(one, budget)
+    if (!built.text) return causalLine
     try { markSurfaced(db, one.id, { kind: 'cue' }) } catch { /* 记不上不影响提示词 */ }
     try { markMentioned(db, one.id) } catch { /* 同上 */ }
     try { event(db, aid, 'event.inject', { id: one.id, chars: built.chars, budget: built.budget, cut: built.cut, channel }) } catch { /* 同上 */ }
-    return built.text + causalLine
+    return built.text + (causalLine ? '\n' + causalLine : '')
   } catch { return '' }
 }
 

@@ -349,8 +349,9 @@ export const OWNERSHIP = {
   },
   causal: {
     // 判边：旧底图（冷热库上的边）+ 新库上的候选和判边。只加边，不合并事件。
-    files: ['modules/event_causal.js', 'modules/event_causal_v2.js', 'modules/event_candidate_v2.js'],
-    tables: ['event_edges', 'events', 'hot_events', 'cold_events', 'events_v2'],
+    // 2026-12-07：event_causal_link = 因果库写（件间 level 0 + 件内 level −1），event_causal_read = 读（种子 / 走边 / 一句线 / trace）。
+    files: ['modules/event_causal.js', 'modules/event_causal_v2.js', 'modules/event_candidate_v2.js', 'modules/event_causal_link.js', 'modules/event_causal_read.js'],
+    tables: ['event_edges', 'events', 'hot_events', 'cold_events', 'events_v2', 'event_members', 'fragments', 'flags'],
   },
   v4: {
     // 判断层：三递质的公式、这一轮的判断、链的账、现在的读口。旧的情绪动力（parts/affect）不在这里。
@@ -358,7 +359,7 @@ export const OWNERSHIP = {
       'modules/affect_v4_shadow.js', 'modules/affect_chain.js', 'modules/affect_live.js',
       'algo/affect_v4.js', 'algo/sphere.js', 'algo/lexicon_v4.js', 'algo/grid_pick.js',
     ],
-    tables: ['affect_v4_shadow', 'affair_rows', 'chain_runs', 'chain_steps', 'events', 'flags'],
+    tables: ['affect_v4_shadow', 'affair_rows', 'chain_runs', 'chain_steps', 'events', 'flags', 'chat_turns', 'affect_v3'],
   },
   frame: {
     // 帧是一件：旧的四道工序（frame.js 及 store/line/chain/compute）和后来的找核写读（frame_shadow / frame_read / chain.js）。
@@ -366,12 +367,12 @@ export const OWNERSHIP = {
       'modules/frame.js', 'modules/frame_store.js', 'modules/frame_line.js', 'modules/frame_chain.js', 'modules/frame_compute.js',
       'modules/frame_shadow.js', 'modules/frame_read.js', 'modules/chain.js',
     ],
-    tables: ['frame_shadow', 'frame_edges', 'events', 'flags'],
+    tables: ['frame_shadow', 'frame_edges', 'events', 'flags', 'affect_v4_shadow', 'chat_turns'],
   },
   cut: {
     // 现行切事：v4 判缝出件，v2 写入 events_v2。不写冻结的冷热库。
     files: ['modules/event_cut_v4.js', 'modules/event_split_v2.js'],
-    tables: ['events_v2', 'event_members', 'fragments'],
+    tables: ['events_v2', 'event_members', 'fragments', 'affect_v4_shadow'],
   },
   motive: {
     // 动机库：计划稿在 plan，落下去的句子在 intent，父子在 intent_edge。向量表 intent_vec 由 intent_vec.js 自己建。
@@ -380,7 +381,7 @@ export const OWNERSHIP = {
       'modules/intent_gap.js', 'modules/intent_judge.js', 'modules/intent_tier.js', 'modules/intent_vec.js',
       'modules/motivation.js',
     ],
-    tables: ['intent', 'intent_edge', 'plan', 'intent_vec', 'events', 'flags'],
+    tables: ['intent', 'intent_edge', 'plan', 'intent_vec', 'events', 'flags', 'agent_params', 'chat_turns'],
   },
   selfmod: {
     files: ['modules/selfmod.js', 'modules/selfmod_store.js', 'modules/artifacts.js', 'modules/metrics.js'],
@@ -518,6 +519,8 @@ export const MAINTENANCE = Object.freeze(['ops', 'host'])
  */
 export const WRITE_SPLIT = Object.freeze({
   memory_items: ['memory', 'timeline'],
+  // affair_rows：v4 写「这一轮的情绪账」，layers 写「夜里整理的那次收身」，按行分写不抢同一行。
+  affair_rows: ['v4', 'layers'],
   // persona：人格模块写整行；selfmod 回滚时只按 changes.before 写回 style.* 那几个键。
   persona: ['persona', 'selfmod'],
   // affect_v3 不再分写：情绪动力是唯一写手；自我回读改走它的公开写口 writeFastOnly。

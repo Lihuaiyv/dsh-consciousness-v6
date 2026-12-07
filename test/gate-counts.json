@@ -6,6 +6,51 @@
       "expect": 13
     },
     {
+      "file": "test/design-intent.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 7
+    },
+    {
+      "file": "test/design-climb-chain.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 38
+    },
+    {
+      "file": "test/design-climb-stage.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 36
+    },
+    {
+      "file": "test/design-climb-actions.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 15
+    },
+    {
+      "file": "test/design-climb-merge-tree.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 4
+    },
+    {
+      "file": "test/design-one-entry.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 14
+    },
+    {
+      "file": "test/design-three-tools.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 9
+    },
+    {
+      "file": "test/design-judge-per-layer.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 7
+    },
+    {
+      "file": "test/design-chain-write.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 10
+    },
+    {
       "file": "test/day-bound-changes.test.mjs",
       "timeoutMs": 60000,
       "expect": 2
@@ -53,7 +98,7 @@
     {
       "file": "test/run-inline.mjs",
       "timeoutMs": 600000,
-      "expect": 560
+      "expect": 567
     },
     {
       "file": "scripts/check-paths.mjs",
@@ -273,7 +318,7 @@
     {
       "file": "test/host-files.test.mjs",
       "timeoutMs": 60000,
-      "expect": 23
+      "expect": 29
     },
     {
       "file": "test/host-watch.test.mjs",
@@ -389,6 +434,61 @@
       "file": "test/voice-service.test.mjs",
       "timeoutMs": 60000,
       "expect": 15
+    },
+    {
+      "file": "test/causal-link-core.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 80
+    },
+    {
+      "file": "test/causal-link-pipeline.test.mjs",
+      "timeoutMs": 90000,
+      "expect": 72
+    },
+    {
+      "file": "test/causal-link-intra.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 31
+    },
+    {
+      "file": "test/causal-link-worker.test.mjs",
+      "timeoutMs": 90000,
+      "expect": 15
+    },
+    {
+      "file": "test/causal-read.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 56
+    },
+    {
+      "file": "test/causal-inject.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 8
+    },
+    {
+      "file": "test/causal-trace-tool.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 13
+    },
+    {
+      "file": "test/w0-nightly.test.mjs",
+      "timeoutMs": 90000,
+      "expect": 3
+    },
+    {
+      "file": "test/w0-diary-catchup.test.mjs",
+      "timeoutMs": 90000,
+      "expect": 4
+    },
+    {
+      "file": "test/w0-purge-hide.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 4
+    },
+    {
+      "file": "test/w0-fragments.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 4
     }
   ]
 }
