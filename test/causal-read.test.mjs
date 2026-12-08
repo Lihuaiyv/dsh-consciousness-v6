@@ -46,6 +46,32 @@ E({ id: 'eYZ', from: 'Y', to: 'Z', kind: 'resolve', pull: 0.9 })
   ok('种子：df>8 的泛词不触发，稀有专名触发', seedsV2(d, AID, '泛泛的词语', { nowMs: NOW, forgotten: new Set() }).length === 0 && seedsV2(d, AID, '稀有专名甲', { nowMs: NOW, forgotten: new Set() }).length === 1)
   t2.close()
 }
+{
+  const t = makeDb('dedupe'); const d = t.db
+  // 两条都过 specific（不少于 3 字），短的写在前面：不去重就会算两次。
+  addEvent(d, { id: 'long', day: '2026-12-01', session: 'lg', cues: ['记忆统一', '记忆统一计划'], frags: fr })
+  const s = seedsV2(d, AID, '请看记忆统一计划', { nowMs: NOW, forgotten: new Set() })
+  ok('种子：长抓手包住短的只算一次', s.length === 1 && s[0].hits.join() === '记忆统一计划' && s[0].score === 1, s[0])
+  addEvent(d, { id: 'short', day: '2026-12-01', session: 'sh', cues: ['继续'], frags: fr })
+  addEvent(d, { id: 'alnum', day: '2026-12-01', session: 'an', cues: ['v2'], frags: fr })
+  const generic = seedsV2(d, AID, '继续做', { nowMs: NOW, forgotten: new Set() })
+  const named = seedsV2(d, AID, '改到 v2', { nowMs: NOW, forgotten: new Set() })
+  ok('种子：两字常用词不算，两字带字母数字算', generic.length === 0 && named.some((x) => x.id === 'alnum'), { generic, named })
+  t.close()
+}
+{
+  const t = makeDb('st'); const d = t.db
+  addEvent(d, { id: 'open', day: '2026-12-01', session: 'o', cues: ['状态专名'], status: null, frags: fr })
+  addEvent(d, { id: 'shut', day: '2026-12-01', session: 'c', cues: ['状态专名'], status: null, frags: fr, start: '12:00', end: '12:20' })
+  d.prepare('INSERT INTO event_state(event_id, agent_id, day, status, updated_at) VALUES(?,?,?,?,?)').run('shut', AID, '2026-12-01', 'closed', '2026-12-01T12:20:00.000Z')
+  const s = seedsV2(d, AID, '状态专名', { nowMs: NOW, forgotten: new Set(), limit: 5 })
+  ok('种子：event_state 已封口的件不出，哪怕 events_v2.status 是空', s.map((x) => x.id).join() === 'open', s.map((x) => x.id))
+  addEvent(d, { id: 'src', day: '2026-12-02', session: 'src', cues: ['另一专名'], frags: fr })
+  addEdge(d, { id: 'eShut', from: 'shut', to: 'src', kind: 'cause', pull: 0.9, confidence: 0.9, reason: '{}' })
+  const tr = traceOf(d, AID, 'src', { nowMs: NOW, forgotten: new Set() })
+  ok('走边：只在 event_state 封口的因不进线', !!tr && !tr.causes.some((c) => c.ev && c.ev.id === 'shut'), tr && tr.causes.map((c) => c.ev && c.ev.id))
+  t.close()
+}
 
 // ---- 走边 ----
 const none = new Set()

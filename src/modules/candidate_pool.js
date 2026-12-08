@@ -16,6 +16,7 @@
  * 验收：注入 token 中位不涨 >10%，命中率不掉。见问题登记 D30。
  */
 import { recallEvents } from './event_recall.js'
+import { readLineV2 } from './event_causal_read.js'
 import { seedsV2 } from './event_causal_read.js'
 import { pendingLoops } from '../parts/loops/index.js'
 import { getFlag, setFlag } from '../kernel.js'
@@ -102,6 +103,17 @@ export function collectCandidates(db, aid, opt = {}) {
       }
     }
   } catch { /* 老库没有队列 */ }
+
+  // 5) thread：因果库的一句线（W5，2026-12-08）——event.causal.inject 开着才接。
+  //    线自带「（「B」是接着「A」来的…）」的格式，不套 TAG 前缀；seed/edgeIds 留给记账。
+  if (query) {
+    try {
+      if (String(getFlag(db, 'event.causal.inject') || 'off') === 'on') {
+        const r = readLineV2(db, aid, query, { budget: 200 })
+        if (r && r.text) out.push({ source: 'thread', id: r.seed, text: r.text, detail: '', score: 0.62, confidence: 0.7, meta: { edges: r.edgeIds || [], chars: r.chars } })
+      }
+    } catch { /* 线读不出来不影响别的路 */ }
+  }
 
   // 4) 开环：答应过 / 到点的事。只取「到点或该提了」的，并且沿用 loops 自己的节流（6h、提满 5 次自动收）。
   try {

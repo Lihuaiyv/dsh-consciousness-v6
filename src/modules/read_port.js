@@ -13,6 +13,7 @@ import { planInjection } from './planner.js'
 import { recordSurfaced } from './surfacing.js'
 import { getFlag, setFlag } from '../kernel.js'
 import { budgetOf as injectBudgetOf } from './inject_budget.js'
+import { recordInject } from './event_causal_read.js'
 
 export function unifiedReadOn(db, aid) {
   // 用 flags 一行切，跟 memory.episode.write 同一套：删掉即回旧路。
@@ -24,7 +25,7 @@ export function unifiedReadOn(db, aid) {
   }
 }
 
-const TAG = { event: '想起', loop: '还挂着', memory: '记忆', pulse: '念头' }
+const TAG = { event: '想起', loop: '还挂着', memory: '记忆', pulse: '念头', thread: '' }
 
 /** 挑一条，返回 { source, id, text, line }；没有就 null。 */
 export function pickReadLine(db, aid, { query = '', memories = [] } = {}) {
@@ -51,12 +52,15 @@ export function pickReadLine(db, aid, { query = '', memories = [] } = {}) {
         }))
       }
     } catch { /* 记账失败不影响挑条 */ }
-    const text = String(one.text || '').replace(/\s+/g, ' ').trim().slice(0, 60)
+    // W5：因果线（thread）自带完整格式，不截 60、不套 TAG；其它来源仍按一行 ≤60 字。
+    const text = one.source === 'thread'
+      ? String(one.text || '').replace(/\s+/g, ' ').trim()
+      : String(one.text || '').replace(/\s+/g, ' ').trim().slice(0, 60)
     if (!text) return null
     // 2026-12-08（竖审 W3V2-03）：记账只在统一口做一次——pick 与 inject 的字数天然一致；
     // surfaced_items 用真写口 recordSurfaced（markSurfaced 只动 hot_events，对 ev2_ 是空转）。
     try {
-      const line = '〔' + (TAG[one.source] || '想起') + '〕' + text
+      const line = one.source === 'thread' ? text : '〔' + (TAG[one.source] || '想起') + '〕' + text
       const at = new Date().toISOString()
       db.prepare('INSERT INTO events(id, agent_id, type, payload, created_at) VALUES(?,?,?,?,?)').run(
         'evt_' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
@@ -67,9 +71,13 @@ export function pickReadLine(db, aid, { query = '', memories = [] } = {}) {
         'evt_' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
         aid, 'event.inject', JSON.stringify({ id: one.id, chars: line.length, budget: injBudget, cut: injBudget > 0 && line.length > injBudget, channel: 'read_port' }), at)
       try { recordSurfaced(db, aid, [{ id: one.id, text: line, via: 'cue', ref_kind: String(one.id).split('_')[0] }]) } catch { /* surfaced 失败不影响挑条 */ }
+      // W5：因果线走自己的账（event.causal.inject），与事件行的 event.inject 分开
+      if (one.source === 'thread') {
+        try { recordInject(db, aid, { seed: one.id, edgeIds: (one.meta && one.meta.edges) || [], chars: line.length }, { channel: 'read_port' }) } catch { /* 只记账 */ }
+      }
     } catch { /* 记账失败不影响挑条 */ }
     return {
-      source: one.source, id: one.id, text, line: `〔${TAG[one.source] || '想起'}〕${text}`,
+      source: one.source, id: one.id, text, line: one.source === 'thread' ? text : `〔${TAG[one.source] || '想起'}〕${text}`,
       // 2026-12-07（W1-1）：网页壳要靠这些字段渲染与记账；以前只给 line，features.js 读 id/title/story 全是 undefined。
       title: text, story: String(one.detail || ''), score: Number(one.score) || 0,
       want: one.meta && one.meta.want, weight: one.meta && one.meta.weight, status: one.meta && one.meta.status,

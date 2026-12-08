@@ -1041,7 +1041,7 @@ export const PARTS = [
       'src/modules/vector_switch.js',
     ],
     entry: 'planRecall / recallTool / renderRecall（src/modules/recall_tool.js）；vectorEnabled（src/modules/vector_switch.js）',
-    exam: { file: 'test/recall-tool.test.mjs', score: '68/68', note: '五层各查各的 / 说法最多四种 / k 有上限 / 旧说法默认不带 / 冷层标出来，68 道' },
+    exam: { file: 'test/recall-tool.test.mjs', score: '69/69', note: '五层各查各的 / 说法最多四种 / k 有上限 / 旧说法默认不带 / 冷层标出来 / 聊天账本命中能带邻域，69 道' },
     assert: '表：无；读：planRecall / recallTool / vectorEnabled；回退：search-before-part',
     swaps: [],
     rollback: {

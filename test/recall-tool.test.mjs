@@ -172,6 +172,23 @@ db.prepare(`INSERT INTO diaries(id,agent_id,day,text,mood,highlights,refs,source
 
   const noCtx = await recallTool(db, aid, { query: '记忆召回评测', layers: ['raw'], context: 0, k: 2 })
   check('context=0 时不带', noCtx.items.every((x) => !x.near), noCtx.items)
+
+  const at = ago(1)
+  const t1 = new Date(Date.parse(at) - 60000).toISOString()
+  const t3 = new Date(Date.parse(at) + 60000).toISOString()
+  const putTurn = (id, seq, role, text, when, turn) => {
+    db.prepare('INSERT INTO fragments(id,agent_id,session_id,turn_id,seq,role,text,created_at,day) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(id, aid, 'sess-chat', turn, seq, role, text, when, when.slice(0, 10))
+  }
+  putTurn('raw_c0', 10, 'user', '前一句先说到海边', t1, 'turn_other')
+  putTurn('raw_c1', 11, 'user', '聊天账本专名海边这一句', at, 'turn_chat_1')
+  putTurn('raw_c2', 12, 'assistant', '后一句就收到这里', t3, 'turn_chat_1')
+  db.prepare('INSERT INTO chat_turns(id,agent_id,role,text,created_at,conversation_id,turn_id) VALUES(?,?,?,?,?,?,?)')
+    .run('cht_sea', aid, 'user', '聊天账本专名海边这一句', at, 'qq:test', 'turn_chat_1')
+  const chat = await recallTool(db, aid, { query: '聊天账本专名海边', layers: ['raw'], context: 1, k: 4 })
+  const chatHit = chat.items.find((x) => x.id === 'chat:cht_sea')
+  const near = (chatHit && chatHit.near) || []
+  check('聊天账本命中能带上同一轮附近的原文', !!chatHit && near.some((n) => n.text.includes('前一句')) && near.some((n) => n.text.includes('后一句')), near)
 }
 
 // ---------------- 冷层 / 旧说法

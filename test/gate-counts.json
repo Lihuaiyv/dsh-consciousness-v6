@@ -458,7 +458,7 @@
     {
       "file": "test/causal-read.test.mjs",
       "timeoutMs": 60000,
-      "expect": 56
+      "expect": 60
     },
     {
       "file": "test/causal-inject.test.mjs",
@@ -563,7 +563,7 @@
     {
       "file": "test/w3-recall-event.test.mjs",
       "timeoutMs": 60000,
-      "expect": 5
+      "expect": 7
     },
     {
       "file": "test/w3-recent.test.mjs",
