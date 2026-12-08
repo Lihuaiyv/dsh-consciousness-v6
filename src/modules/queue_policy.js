@@ -42,6 +42,8 @@ export function blockOf(input) {
   }
   // 标签推断
   if (/^exp[:.]|experiment/i.test(s)) return BLOCK.exp
+  // 2026-12-08（W3 审查 P1-7）：实验向量口走实验块（2），别落进夜间兜底
+  if (/^embed:exp/i.test(s)) return BLOCK.exp
   // 2026-12-08（W3-5，P-07）：向量调用按用途归块——这轮聊天要的向量归聊天；
   // 动机/夜巡/切事要的批量向量归夜间整理。
   if (/^embed:(vector|intent)/i.test(s)) return BLOCK.chat

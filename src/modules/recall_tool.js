@@ -24,7 +24,7 @@ import {
 import { searchRaw, searchFactArchive, searchChatTurns } from './archive.js'
 import { canEmbed, embedText } from './vector.js'
 import { vectorEnabled } from './vector_switch.js'
-import { forgottenItemIds } from './visibility.js'
+import { forgottenItemIds, forgottenTurnIds } from './visibility.js'
 
 export const LAYERS = ['memory', 'episode', 'diary', 'raw', 'fact', 'event', 'recent']
 export const LAYER_LABEL = { memory: '记忆', episode: '纪要', diary: '日记', raw: '原文', fact: '存根', event: '事件', recent: '近几' }
@@ -241,7 +241,9 @@ function rawLayer(db, aid, q, opt) {
     const limit = Math.min(50, opt.k * 4)
     const mk = (x) => toItem({ ...x, type: x.role || 'raw' }, 'raw', q)
     // 聊天账本的行 id 和 fragments 不是一套，加前缀免得撞车；撞了就会互相顶掉。
-    const mkChat = (x) => toItem({ ...x, id: 'chat:' + x.id, type: x.role || 'raw' }, 'raw', q)
+    // 2026-12-08（W3 审查 P0-3）：聊天账本命中也要过忘口（visibility 只认 mem_/raw_/far_/ev2_，chat:cht_* 整类漏）。
+    const forget = forgottenTurnIds(db, aid)
+    const mkChat = (x) => (x && x.turn_id && forget.has(String(x.turn_id)) ? null : toItem({ ...x, id: 'chat:' + x.id, type: x.role || 'raw' }, 'raw', q))
     const segs = segmentsOf(q)
     const terms = segs.length ? segs : [q]
     const lists = []
@@ -249,7 +251,7 @@ function rawLayer(db, aid, q, opt) {
       try { lists.push((searchRaw(db, aid, s, limit, since) || []).map(mk)) } catch { /* 原文层失败就跳过这路 */ }
       try { lists.push((searchChatTurns(db, aid, s, limit, since) || []).map(mkChat)) } catch { /* 聊天账本失败同样跳过 */ }
     }
-    const merged = unionById(lists, (x) => x)
+    const merged = unionById(lists.map((l) => l.filter(Boolean)), (x) => x)
     return merged.length ? [merged] : []
   } catch { return [] }
 }
@@ -300,6 +302,7 @@ function recentLayer(db, aid, q) {
   } catch { return [] }
   return [[...found.values()].map((r) => ({
     id: String(r.id),
+    layer: 'recent',
     text: String(r.text || '').slice(0, 400),
     at: String(r.created_at || ''),
     e: 0.55,
@@ -331,6 +334,7 @@ function eventLayer(db, aid, q) {
   } catch { return [] }
   return [[...found.values()].map((r) => ({
     id: String(r.id),
+    layer: 'event',
     text: [r.day, r.title, r.summary].filter(Boolean).join(' · ').slice(0, 400),
     at: r.start_at || (r.day ? r.day + 'T00:00:00.000Z' : ''),
     // 多颗 gram 撞上才更像「真的对得上」：1 颗 0.35（过 0.12 门），2 颗 0.5，3+ 颗 0.65

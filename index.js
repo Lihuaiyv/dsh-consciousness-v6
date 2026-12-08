@@ -2086,8 +2086,8 @@ const turn = readEvent(ev)
           const p = pickReadLine(db, aid, { query: t })
           if (p) {
             // 2026-12-07（W1-1）：整条候选都留下——网页壳的渲染与记账要 id/title/story/score。
+            // 2026-12-08（W3 审查 P1-5）：read.port.pick 只由 read_port.pickReadLine 记一次，这里不再重复记。
             lastEventHit.set(sid, { ...p, _unifiedLine: p.line })
-            try { event(db, aid, 'read.port.pick', { source: p.source, chars: p.line.length, via: 'web' }) } catch { /* 只记账 */ }
           } else lastEventHit.delete(sid)
         } else {
           const hit = recallEvents(db, aid, t, { limit: 1 })

@@ -51,6 +51,7 @@ import { unifiedReadOn, pickReadLine } from './modules/read_port.js'
 import { budgetOf as injectBudgetOf } from './modules/inject_budget.js'
 import { markLoopsFired } from './parts/loops/index.js'
 import { detectForgetIntent } from './modules/forget_intent.js'
+import { forgottenItemIds, forgottenTurnIds } from './modules/visibility.js'
 export { DRIVERS, DRIVER_IDS, driverFindings, applyDriverToDrive } from './modules/selfmod_drivers.js'
 export { affectLabels }
 import {
@@ -267,7 +268,11 @@ export function selfRecallLineForTurn(db, aid, text, { channel = 'chat' } = {}) 
     if (line) return line
     // 旧路的兜底：统一口这轮没撞上时，保留候选池的「浮现/开环」那一路（它自己也有记账）。
     const pool = collectCandidates(db, aid, { query: String(text || ''), limit: 3 })
-    return renderSelfRecall(db, aid, pickOne(pool), { channel })
+    // 2026-12-08（W3 审查 P0-2）：兜底路以前整条不过忘口——HIDE 红线不能只守统一口。
+    const drop = forgottenItemIds(db, aid, pool || [])
+    const full = forgottenTurnIds(db, aid)
+    const kept = (pool || []).filter((c) => c && !drop.has(String(c.id)) && !(c.turn_id && full.has(String(c.turn_id))))
+    return renderSelfRecall(db, aid, pickOne(kept), { channel })
   } catch { return '' }
 }
 

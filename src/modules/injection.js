@@ -68,11 +68,16 @@ export function buildInjection(db, aid, ctx = {}, channel = 'web') {
   })
   if (body) {
     // builder 已经把 extraLines 收进去、内层的 kept/记账都生效了。
-    // 外层只做「安全上限」：真超预算才截尾，不再按行丢（丢行就等于推翻内层已经记过的账）。
+    // 2026-12-08（W3 审查 P0-1）：超预算时截尾，但**不丢 extraLines**——被截掉的行补回末尾；
+    // 以前直接按 budget 截尾，eventLine/backLine 恰好在末尾，被吃掉的行偏偏是「已记过账」的那两行。
     const tokens = Math.ceil(String(body).length / 2)
     if (tokens > budget) {
-      const cut = String(body).slice(0, Math.max(0, budget * 2 - 1)).replace(/\s+$/, '') + '…'
-      return { text: cut, tokens: Math.ceil(cut.length / 2), budget, cut: true, kept: null, dropped: ['outer-truncate'], channel }
+      const raw = String(body)
+      let cut = raw.slice(0, Math.max(0, budget * 2 - 1)).replace(/\s+$/, '')
+      const lost = extraLines.filter((l) => l && !cut.includes(String(l)))
+      if (lost.length) cut += '\n' + lost.join('\n')
+      const outText = cut + '…'
+      return { text: outText, tokens: Math.ceil(outText.length / 2), budget, cut: true, kept: null, dropped: lost.length ? [] : ['outer-truncate'], channel }
     }
     return { text: body, tokens, budget, cut: false, kept: null, dropped: [], channel }
   }
