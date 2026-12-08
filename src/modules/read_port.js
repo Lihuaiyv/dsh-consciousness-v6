@@ -12,6 +12,7 @@ import { forgottenTurnIds, turnRefsOfCandidate } from './visibility.js'
 import { planInjection } from './planner.js'
 import { recordSurfaced } from './surfacing.js'
 import { getFlag, setFlag } from '../kernel.js'
+import { budgetOf as injectBudgetOf } from './inject_budget.js'
 
 export function unifiedReadOn(db, aid) {
   // 用 flags 一行切，跟 memory.episode.write 同一套：删掉即回旧路。
@@ -60,9 +61,11 @@ export function pickReadLine(db, aid, { query = '', memories = [] } = {}) {
       db.prepare('INSERT INTO events(id, agent_id, type, payload, created_at) VALUES(?,?,?,?,?)').run(
         'evt_' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
         aid, 'read.port.pick', JSON.stringify({ source: one.source, id: one.id, chars: line.length }), at)
+      // 2026-12-08（W3 审查 P1-6）：event.inject 以前写死 budget:0/cut:false，审计看到的截断信息全是假的。
+      const injBudget = Number(injectBudgetOf(db, aid, 'memory')) || 0
       db.prepare('INSERT INTO events(id, agent_id, type, payload, created_at) VALUES(?,?,?,?,?)').run(
         'evt_' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
-        aid, 'event.inject', JSON.stringify({ id: one.id, chars: line.length, budget: 0, cut: false, channel: 'read_port' }), at)
+        aid, 'event.inject', JSON.stringify({ id: one.id, chars: line.length, budget: injBudget, cut: injBudget > 0 && line.length > injBudget, channel: 'read_port' }), at)
       try { recordSurfaced(db, aid, [{ id: one.id, text: line, via: 'cue', ref_kind: String(one.id).split('_')[0] }]) } catch { /* surfaced 失败不影响挑条 */ }
     } catch { /* 记账失败不影响挑条 */ }
     return {

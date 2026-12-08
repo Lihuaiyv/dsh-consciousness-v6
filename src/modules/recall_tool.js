@@ -405,8 +405,9 @@ export async function recallTool(db, aid, args = {}) {
   const since = plan.days > 0 ? new Date(Date.now() - plan.days * 86400000).toISOString() : null
 
   // 查询向量：一条查询一份，并行算；没有 embedding 能力就整条通道静默关掉。
+  // 2026-12-08（W3 审查 P1-8）：vectorEnabled 关着时别白烧 embed（后面 :177 反正也会挡掉）。
   let vecs = []
-  if (canEmbed()) {
+  if (canEmbed() && vectorEnabled(db)) {
     try { vecs = await Promise.all(plan.queries.map((q) => embedText(q, 1800))) } catch { vecs = [] }
   }
 
