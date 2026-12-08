@@ -20,7 +20,7 @@ import crypto from 'node:crypto'
  * r5 = 第四轮（核验改成「最长逐字连续段」、置信度 0 当没给不拦、shared 允许 2 字；判词正文不变）；
  * r6 = 件内判词重写（r5 试点里 14B 把每一问一答都当转折：28 件 85 条，改成只认「推翻 / 纠正 / 放弃 / 卡住 / 收口」、给反例、最多 2 对）；件间判词与 r5 相同。
  */
-export const RUBRIC = 'r6'
+export const RUBRIC = 'r8'
 export const CAUSAL = ['cause', 'enable', 'prevent', 'revise', 'resolve', 'contradict']
 export const KINDS = [...CAUSAL, 'same_as', 'subevent', 'related', 'none']
 const KIND_ALIAS = { same: 'same_as', sub: 'subevent' }
@@ -130,19 +130,25 @@ export function seamOf(fragsA, fragsB, { chars = 1500, per = 700 } = {}) {
  * 核验证据（代码，不是判断）：去掉空白后，在 A 或 B 的碎片里逐字找到；去空白后 ≥minLen 字。
  * 返回 { ok, side, frag }。side 优先取模型自称的那边，找不到再看另一边。
  */
-export function verifyEvidence(evidence, fragsA, fragsB, { minLen = EVIDENCE_MIN, side = '' } = {}) {
-  const order = String(side).toUpperCase() === 'B' ? [['B', fragsB], ['A', fragsA]] : [['A', fragsA], ['B', fragsB]]
+export function verifyEvidence(evidence, fragsA, fragsB, { minLen = EVIDENCE_MIN, side = '', extraA = '', extraB = '' } = {}) {
+  // 2026-12-08（主人：「放松一些，让边连得更多」）：原话之外也认「标题 + 摘要」——模型常抄的是摘要里的说法。
+  // 命中标题/摘要时 frag 记空（不是原话碎片），写进 reason.verify='title'。
+  const extraFrag = (t, tag) => (t ? [{ id: 'extra:' + tag, text: t }] : [])
+  const fA = [...extraFrag(extraA, 'A'), ...fragsA]
+  const fB = [...extraFrag(extraB, 'B'), ...fragsB]
+  const order = String(side).toUpperCase() === 'B' ? [['B', fB], ['A', fA]] : [['A', fA], ['B', fB]]
+  const hit = (h) => h && { ...h, frag: String(h.frag).startsWith('extra:') ? '' : h.frag }
   const find = (ev) => {
     for (const [s, list] of order) for (const f of list) if (strip(f.text).includes(ev)) return { ok: true, side: s, frag: f.id, evidence: ev }
     return null
   }
   const whole = strip(evidence)
-  if (whole.length >= minLen) { const hit = find(whole); if (hit) return { ...hit, evidence: String(evidence).trim() } }
+  if (whole.length >= minLen) { const h = hit(find(whole)); if (h) return { ...h, evidence: String(evidence).trim() } }
   // 14B 实测（2026-12-07，金标 60 对）：整句核验通过率只有 27%——它常把「主人：/我：」前缀、「…」省略号、
   // 跨碎片的几行连着抄。拆成段，只要有一段（≥minLen 字）能在碎片里逐字找到，就算真的引过原话；
   // 存下来的是这一段，不是模型那一整坨。仍然是逐字匹配，不模糊。
   const segs = String(evidence || '').split(/[\r\n]+|…|\.{3}|(?:^|[\s"“「])(?:主人|我)[：:]/).map(strip).filter((s) => s.length >= minLen).sort((a, b) => b.length - a.length)
-  for (const sg of segs) { const hit = find(sg); if (hit) return hit }
+  for (const sg of segs) { const h = hit(find(sg)); if (h) return h }
   // 最后一道：14B 常常抄着抄着就开始改写 / 续写（金标 60 对实测，uses 里「前 31/75 字相同」这类）。
   // 取证据和某个碎片之间**最长的逐字连续段**，要求 ≥minLen 字且 ≥ 证据长度的 30%——连续逐字，不模糊；存下来的就是这一段。
   const e = strip(evidence)
@@ -183,14 +189,14 @@ const SHARED_GENERIC = new Set(['模型', '代码', '文档', '问题', '系统'
  * 且不是太泛的词。related 的刹车在这里：14B 会把「换了话题」也答成 related（金标 none 15 对里 10 对），
  * 但它说不出两边真有的共同对象。返回 { ok, text }。
  */
-export function verifyShared(shared, fragsA, fragsB) {
+export function verifyShared(shared, fragsA, fragsB, extraA = '', extraB = '') {
   const s = strip(shared)
   const len = Array.from(s).length
   if (!s || len > 24) return { ok: false, text: '' }
   if (len < 2) return { ok: false, text: '' } // 中文概念名大多是 2 字（判边 / 重载 / 动机），所以 2 字可以，靠泛词表和「两边原话都有」把关
   if (SHARED_GENERIC.has(s)) return { ok: false, text: '' }
-  const inAll = (frags) => strip(frags.map((f) => f.text).join('')).includes(s)
-  return inAll(fragsA) && inAll(fragsB) ? { ok: true, text: s } : { ok: false, text: '' }
+  const textOf = (frags, extra) => strip((frags || []).map((f) => f.text).join('')) + strip(extra || '')
+  return textOf(fragsA, extraA).includes(s) && textOf(fragsB, extraB).includes(s) ? { ok: true, text: s } : { ok: false, text: '' }
 }
 
 /* ---------------- 范围（图自己长出来） ---------------- */
@@ -671,15 +677,21 @@ export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = ju
   let calls = 1
   const judged = parseSeam(rawS)
   if (!judged) return { failed: 'seam', calls }
+  // 2026-12-08：核验放宽——标题 + 摘要也算「有这句话」，不只在原话碎片里找
+  const extraA = [A.title, A.summary].filter(Boolean).join('\n').slice(0, 1200)
+  const extraB = [B.title, B.summary].filter(Boolean).join('\n').slice(0, 1200)
   let verify = null
   let uses
   let shared
   let cf
   if (judged.relation !== 'none') {
-    verify = verifyEvidence(judged.evidence, fragsA, fragsB, { side: judged.side })
-    if (judged.relation === 'related' || CAUSAL.includes(judged.relation)) shared = verifyShared(judged.shared, fragsA, fragsB)
+    verify = verifyEvidence(judged.evidence, fragsA, fragsB, { side: judged.side, extraA, extraB })
+    // 2026-12-08（r7 实测：全局放宽把 B2 从 77% 拉回 69%——假因果也容易过核了）。
+    // 所以只对 related 放宽（related→none 是 B1 的主要丢分），因果族仍只认原话。
+    const isCausal = CAUSAL.includes(judged.relation)
+    if (judged.relation === 'related' || isCausal) shared = verifyShared(judged.shared, fragsA, fragsB, isCausal ? '' : extraA, isCausal ? '' : extraB)
     if (CAUSAL.includes(judged.relation)) {
-      uses = verifyEvidence(judged.uses, fragsA, [])
+      uses = verifyEvidence(judged.uses, fragsA, [], { extraA })
       if (useCf && verify.ok && uses.ok) {
         const rawC = await call(complete, { system: CF_SYS, text: `A：${clip(A.title, 40)}｜${clip(A.summary, 100)}\nB：${clip(B.title, 40)}｜${clip(B.summary, 100)}`, maxTokens: 120, label: 'causal:cf' })
         calls++
