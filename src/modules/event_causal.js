@@ -999,6 +999,9 @@ export async function judgeDay(db, aid, day, { via = 'main', limit = 400, onProg
 /**
  * 问「为什么」：逆着因果箭头，最多 3~5 个因，只回一跳、不往下追，**不融合不总结**（2026-11-16 主人定）。
  */
+// 2026-12-08（W5-3 退役）：生产读路径已由 event_causal_read.js（seedsV2 + traceOf + lineOf +
+// readLineV2/eventTrace）接管；本函数只被同文件 judgeBatch 的旧分支引用，src 里没有生产调用。
+// 保留是为了脚本/零件册对照，不再扩展。
 export function formatWhyLine(db, aid, eventId, { budget = 200, maxCauses = 5 } = {}) {
   const id = String(eventId)
   let rows = []

@@ -262,6 +262,15 @@ export function renderSelfRecall(db, aid, one, { channel = 'chat' } = {}) {
  */
 export function selfRecallLineForTurn(db, aid, text, { channel = 'chat' } = {}) {
   try {
+    // 2026-12-08（W5-3）：统一读口接管——read.port.unified=on 时直接 pickReadLine（含 thread 因果线）；
+    // eventLineForTurn 只在 off 回退（旧路）时用，不再作为生产主路径。
+    if (unifiedReadOn(db, aid)) {
+      const p = pickReadLine(db, aid, { query: String(text || '') })
+      if (!p) return ''
+      try { markSurfaced(db, p.id, { kind: 'cue' }) } catch { /* 想头另记 */ }
+      if (p.source === 'event') { try { markMentioned(db, p.id) } catch { /* 同上 */ } }
+      return p.line
+    }
     // 2026-12-08（竖审 W3V-01）：非网页壳（/chat、微信、QQ）也走同一个出口 eventLineForTurn——
     // 忘口过滤、read.port.pick、markSurfaced 只有一份，别再让一个壳用、一个壳不用。
     const line = eventLineForTurn(db, aid, text, { channel })
