@@ -448,7 +448,7 @@
     {
       "file": "test/causal-link-intra.test.mjs",
       "timeoutMs": 60000,
-      "expect": 31
+      "expect": 33
     },
     {
       "file": "test/causal-link-worker.test.mjs",
@@ -563,12 +563,12 @@
     {
       "file": "test/w3-recall-event.test.mjs",
       "timeoutMs": 60000,
-      "expect": 4
+      "expect": 5
     },
     {
       "file": "test/w3-recent.test.mjs",
       "timeoutMs": 60000,
-      "expect": 3
+      "expect": 4
     },
     {
       "file": "test/w2-tables.test.mjs",
@@ -588,7 +588,7 @@
     {
       "file": "test/w3-shell-unify.test.mjs",
       "timeoutMs": 60000,
-      "expect": 10
+      "expect": 11
     },
     {
       "file": "test/conversations-p2.test.mjs",

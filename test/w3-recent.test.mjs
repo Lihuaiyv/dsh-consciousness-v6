@@ -33,6 +33,11 @@ const out = await recallTool(db, aid, { query: '海边的事情', layers: ['rece
 const ids = (out.items || []).map((i) => i.id)
 check('recent 查得到今天没进件的碎片', ids.includes('raw_today'), ids)
 check('recent 不重复给已进件的碎片', !ids.includes('raw_in_ev'), ids)
+ins.run('raw_wild', aid, 'session-a', 't3', 3, 'user', 'ab', now, now.slice(0, 10))
+ins.run('raw_lit', aid, 'session-a', 't4', 4, 'user', 'a_XY字面', now, now.slice(0, 10))
+const wild = await recallTool(db, aid, { query: 'a_XY', layers: ['recent'], detail: 'brief' })
+const wids = (wild.items || []).map((i) => i.id)
+check('recent 的下划线按字面匹配', wids.includes('raw_lit') && !wids.includes('raw_wild'), wids)
 
 db.close()
 console.log(`通过 ${pass} / ${pass + fail}`)

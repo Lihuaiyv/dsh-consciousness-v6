@@ -74,7 +74,11 @@ export function buildInjection(db, aid, ctx = {}, channel = 'web') {
     if (tokens > budget) {
       const raw = String(body)
       let cut = raw.slice(0, Math.max(0, budget * 2 - 1)).replace(/\s+$/, '')
-      const lost = extraLines.filter((l) => l && !cut.includes(String(l)))
+      // extraLines 在生产路径是 { text, key }。String(对象) 是「[object Object]」，
+      // 既对不上正文里的那一行，join 进去也会把这串字写进提示词。
+      const lineText = (l) => (typeof l === 'string' ? l : String((l && l.text) || '')).trim()
+      const keptLines = new Set(cut.split('\n'))
+      const lost = extraLines.map(lineText).filter((l) => l && !keptLines.has(l))
       if (lost.length) cut += '\n' + lost.join('\n')
       const outText = cut + '…'
       return { text: outText, tokens: Math.ceil(outText.length / 2), budget, cut: true, kept: null, dropped: lost.length ? [] : ['outer-truncate'], channel }

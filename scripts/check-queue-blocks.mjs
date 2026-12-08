@@ -84,6 +84,9 @@ const expectBlock = [
   ['split:work', BLOCK.night],
   ['chat:hi', BLOCK.chat],
   ['exp:run', BLOCK.exp],
+  ['embed:exp', BLOCK.exp],
+  ['embed:vector', BLOCK.chat],
+  ['embed:night', BLOCK.night],
 ]
 let badBlock = 0
 for (const [label, want] of expectBlock) {

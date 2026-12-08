@@ -100,6 +100,17 @@ const ctx = {
   check('预算跟着 memory.inject.budget 走', r.budget === 120, r.budget)
 }
 
+// 6. 外层兜底截断时，extraLines 是 {text,key}，补回去的必须是文本
+{
+  attachContextBlock(() => '【包】' + '长'.repeat(4000))
+  const r = buildInjection(db, aid, {
+    text: 'x',
+    budget: 40,
+    extraLines: [{ text: '（你心里忽然浮上来的一件事）：那天的雨', key: 'eventline' }],
+  }, 'chat')
+  check('超预算补回行文本，不把对象写成 [object Object]', r.text.includes('那天的雨') && !r.text.includes('[object Object]'), r.text.slice(-160))
+}
+
 db.close()
 console.log(`通过 ${pass} / ${pass + fail}`)
 process.exit(fail ? 1 : 0)

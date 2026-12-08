@@ -3,7 +3,7 @@
  * 验：分窗 / 解析（失败≠没有转折）/ 核验 / 上限 / 去重 / 幂等 / 小件不跑 / 机器消息不编号 / 悬空扫除。
  */
 import {
-  INTRA, intraEligible, intraWindows, parseIntra, judgeIntra, intraEdgesOf, sweepDangling, loadEvent, judgeTag, FAIL_MAX, intraFails, isIntraDone, pullOf,
+  INTRA, intraEligible, intraWindows, parseIntra, judgeIntra, judgeIntraDay, intraEdgesOf, sweepDangling, loadEvent, judgeTag, FAIL_MAX, intraFails, isIntraDone, pullOf,
 } from '../src/modules/event_causal_link.js'
 import { makeDb, addEvent, checker, AID } from './lib-causal-fixture.mjs'
 
@@ -165,6 +165,29 @@ ok('分窗：≤60 一窗', JSON.stringify(intraWindows(60)) === '[{"lo":0,"hi":
   T.db.prepare("DELETE FROM event_members WHERE event_id='E'").run()
   T.db.prepare("DELETE FROM events_v2 WHERE id='E'").run()
   ok('悬空扫除：重切后两个碎片不再同属一件 → 件内边封口', sweepDangling(T.db, AID, { nowIso: '2026-12-07T12:00:00.000Z' }) === 1 && JSON.parse(rows(T.db)[0].reason).sealed === 'dangling' && rows(T.db)[0].valid_to)
+  T.close()
+}
+{
+  // 换 rubric 但新证据核不上：不能先封掉旧的 confirmed
+  const T = makeDb('i11'); const B = mkEvent(T, 'E')
+  const fr = T.db.prepare('SELECT id FROM fragments WHERE agent_id=? ORDER BY seq').all(AID)
+  T.db.prepare(`INSERT INTO event_edges(id,agent_id,from_id,to_id,kind,direction,pull,level,confidence,evidence,reason,status,judge,valid_from,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    'ee_old', AID, fr[1].id, fr[2].id, 'revise', 'forward', 0.7, -1, 0.9, '旧证据', '{}', 'confirmed', 'local:qwen2.5-14b@r0', B.end_at, OPT.nowIso, OPT.nowIso)
+  await judgeIntra(T.db, AID, B, { ...OPT, complete: fakeIntra([[{ from: 2, to: 3, kind: 'revise', tier: 2, confidence: 0.9, evidence: '原文里没有的一段话十个字以上', why: '编的' }]]).complete })
+  const live = T.db.prepare("SELECT status, valid_to FROM event_edges WHERE id='ee_old'").get()
+  ok('件内换版本但新证据核不上：旧 confirmed 还在、读口还能看见', live && live.status === 'confirmed' && !live.valid_to && intraEdgesOf(T.db, AID, 'E').some((e) => e.id === 'ee_old'), live)
+  T.close()
+}
+{
+  // 按天跑时要把 cues 选进来，否则指纹对不上、每轮都重判
+  const T = makeDb('i12'); mkEvent(T, 'E')
+  T.db.prepare("UPDATE events_v2 SET cues=? WHERE id='E'").run('["专名门禁"]')
+  const full = loadEvent(T.db, AID, 'E')
+  await judgeIntra(T.db, AID, full, { ...OPT, complete: fakeIntra([[]]).complete })
+  const f = fakeIntra([[]])
+  const sum = await judgeIntraDay(T.db, AID, '2026-12-05', { ...OPT, complete: f.complete })
+  ok('件内按天：指纹含 cues，内容没变就不再调模型', sum.skipped === 1 && f.st.calls === 0, { skipped: sum.skipped, calls: f.st.calls })
   T.close()
 }
 

@@ -278,6 +278,9 @@ function collectLayer(db, aid, layer, q, opt) {
   return []
 }
 
+/** LIKE 里的 % _ \ 是通配，查询原文里的这两个字必须按字面比。 */
+const likeContains = (s) => `%${String(s).replace(/[\\%_]/g, (ch) => '\\' + ch)}%`
+
 /** 2026-12-08（W3-2）：`recent`——最近 2 天、还没被切成件的原文（今天刚说的话先以碎片出现）。 */
 function recentLayer(db, aid, q) {
   const t = String(q || '').replace(/\s+/g, '')
@@ -296,7 +299,7 @@ function recentLayer(db, aid, q) {
       const rows = db.prepare(`SELECT f.id, f.text, f.created_at FROM fragments f
         WHERE f.agent_id=? AND f.day>=? AND f.created_at>=? AND f.role IN ('user','assistant')
           AND NOT EXISTS (SELECT 1 FROM event_members m WHERE m.fragment_id=f.id)
-          AND f.text LIKE ? ORDER BY f.created_at DESC LIMIT 20`).all(aid, sinceDay, since, `%${g}%`)
+          AND f.text LIKE ? ESCAPE '\\' ORDER BY f.created_at DESC LIMIT 20`).all(aid, sinceDay, since, likeContains(g))
       for (const r of rows) if (!found.has(r.id)) found.set(r.id, r)
     }
   } catch { return [] }
@@ -323,8 +326,8 @@ function eventLayer(db, aid, q) {
     for (const g of grams2) {
       // 2026-12-08（横审 W3H-01/02）：封口的旧件（status='closed'）不进读；e 按命中 gram 数给，不固定 0.6。
       const rows = db.prepare(`SELECT id, day, title, summary, start_at FROM events_v2
-        WHERE agent_id=? AND (status IS NULL OR status<>'closed') AND (title LIKE ? OR summary LIKE ? OR cues LIKE ?)
-        ORDER BY day DESC LIMIT 20`).all(aid, `%${g}%`, `%${g}%`, `%${g}%`)
+        WHERE agent_id=? AND (status IS NULL OR status<>'closed') AND (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR cues LIKE ? ESCAPE '\\')
+        ORDER BY day DESC LIMIT 20`).all(aid, likeContains(g), likeContains(g), likeContains(g))
       for (const r of rows) {
         const hit = found.get(r.id)
         if (hit) hit.n = Number(hit.n || 1) + 1

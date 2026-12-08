@@ -940,20 +940,22 @@ export async function judgeIntra(db, aid, B, { complete, judge = judgeTag(), now
       const fa = frags[t.from], fb = frags[t.to]
       const pairKey = [fa.id, fb.id].sort().join('|')
       if (used.has(pairKey)) continue
-      // 2026-12-08（审查 P1-3）：件内换 rubric 时，先封同对的旧版本活行再写；否则同 kind 撞唯一索引被吞、
-      // 不同 kind 会留下两条互相矛盾的「中途」。
-      const oldRows = db.prepare(`SELECT id, judge FROM event_edges WHERE agent_id=? AND level=-1 AND valid_to IS NULL
-        AND ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?))`).all(aid, fa.id, fb.id, fb.id, fa.id)
-      for (const o of oldRows) if (!String(o.judge || '').endsWith('@' + RUBRIC)) sealRow(db, o.id, 'rejudged', nowIso)
+      const ev = strip(t.evidence)
+      const frag = ev.length >= INTRA.evMin ? (strip(fa.text).includes(ev) ? fa.id : strip(fb.text).includes(ev) ? fb.id : '') : ''
+      const status = frag && !unsure(t.confidence) ? 'confirmed' : 'candidate'
+      // 2026-12-08（复查）：和 writeRow 同一条——新行不是 confirmed 就先封旧行的话，
+      // 原来读得到的边会丢，换上来一条读口不认的 candidate。只有新行真能读时才封旧版本。
+      if (status === 'confirmed') {
+        const oldRows = db.prepare(`SELECT id, judge FROM event_edges WHERE agent_id=? AND level=-1 AND valid_to IS NULL
+          AND ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?))`).all(aid, fa.id, fb.id, fb.id, fa.id)
+        for (const o of oldRows) if (!String(o.judge || '').endsWith('@' + RUBRIC)) sealRow(db, o.id, 'rejudged', nowIso)
+      }
       // 2026-12-08（竖审 P1-6）：件内查重也按判词版本——以前换 rubric 后账重开、逐件重调模型，
       // 但查重不看版本，新边一条都写不进去（白跑一遍）。
       const dup = db.prepare(`SELECT id FROM event_edges WHERE agent_id=? AND level=-1 AND valid_to IS NULL
         AND ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?)) AND judge LIKE ?`).get(aid, fa.id, fb.id, fb.id, fa.id, '%@' + RUBRIC)
       if (dup) continue
       used.add(pairKey)
-      const ev = strip(t.evidence)
-      const frag = ev.length >= INTRA.evMin ? (strip(fa.text).includes(ev) ? fa.id : strip(fb.text).includes(ev) ? fb.id : '') : ''
-      const status = frag && !unsure(t.confidence) ? 'confirmed' : 'candidate'
       const row = {
         id: 'ee_' + sha([aid, -1, fa.id, fb.id, judge]), agent_id: aid, from_id: fa.id, to_id: fb.id, kind: t.kind, direction: 'forward',
         pull: pullOf(t.kind, t.tier), level: -1, confidence: t.confidence, evidence: t.evidence, status, resolution: null, judge,
@@ -975,7 +977,8 @@ export async function judgeIntra(db, aid, B, { complete, judge = judgeTag(), now
 
 /** 判一天的件内转折：只跑够格的件；让路 / 失败照 judgeEvent 的规矩。 */
 export async function judgeIntraDay(db, aid, day, opt = {}) {
-  const rows = db.prepare("SELECT id, session_id, day, start_at, end_at, title, summary, status, extra FROM events_v2 WHERE agent_id=? AND day=? AND COALESCE(status,'')<>'closed' ORDER BY start_at").all(aid, day)
+  // cues 要选出来：eventSig 含 cues，漏了的话重切只改抓手时指纹永远是空，件内 done 不会重开。
+  const rows = db.prepare("SELECT id, session_id, day, start_at, end_at, title, summary, cues, status, extra FROM events_v2 WHERE agent_id=? AND day=? AND COALESCE(status,'')<>'closed' ORDER BY start_at").all(aid, day)
   const sum = { day, events: rows.length, judged: 0, skipped: 0, failed: 0, stopped: false, calls: 0, wrote: 0 }
   for (const B of rows) {
     if (opt.canContinue && !opt.canContinue()) { sum.stopped = true; break }

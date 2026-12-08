@@ -80,7 +80,9 @@ export function blockLabel(input) {
 export function blockOfTask(label, lane) {
   const l = String(label || '')
   if (/^exp[:.]|^experiment/i.test(l)) return BLOCK.exp
-  // 2026-12-08（W3-5，P-07）：embed: 前缀按用途分块
+  // 2026-12-08（W3-5，P-07）：embed: 前缀按用途分块。
+  // 入队走的是这里（block 没显式给时），不是 blockOf——embed:exp 必须在通用 embed: 之前，否则实验向量掉进夜间块。
+  if (/^embed:exp/i.test(l)) return BLOCK.exp
   if (/^embed:(vector|intent)/i.test(l)) return BLOCK.chat
   if (/^embed:/i.test(l)) return BLOCK.night
   if (/^split|^nightly|^batch|^diary|^causal[:.]|^整理|^切事|^批量/i.test(l)) return BLOCK.night
