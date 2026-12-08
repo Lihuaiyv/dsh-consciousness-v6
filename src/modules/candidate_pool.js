@@ -145,11 +145,12 @@ export function rankCandidates(list, { limit = 3 } = {}) {
 
 /** 一轮只留一条「自己想起」。 */
 export function pickOne(list) {
-  // 2026-12-08（W5/D147）：因果线优先——线是自动口的主体，同句的事件标题分数常是 1.0，
-  // 以前按分数排会被标题挤掉，生产里常常出标题、不出线。线空时仍按原规则挑。
+  // 2026-12-08（W5/D147）：因果线优先——但要和 seed 对齐：readLineV2 会跳过「没有出边的最高分种子」，
+  // 若线来自次匹配件，直接优先会压掉最高分事件。只在 thread 的件就是最高分候选时才优先。
+  const best = rankCandidates(list, { limit: 1 })[0] || null
   const th = (list || []).find((c) => c && c.source === 'thread')
-  if (th) return th
-  return rankCandidates(list, { limit: 1 })[0] || null
+  if (th && best && th.id === best.id) return th
+  return best
 }
 
 /** 事件撞手抓的薄封装：没表/没模型都不该让候选池整段挂掉。 */

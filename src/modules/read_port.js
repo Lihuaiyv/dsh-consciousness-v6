@@ -52,7 +52,8 @@ export function pickReadLine(db, aid, { query = '', memories = [] } = {}) {
         }))
       }
     } catch { /* 记账失败不影响挑条 */ }
-    // W5：因果线（thread）自带完整格式，不截 60、不套 TAG；其它来源仍按一行 ≤60 字。
+    // W5：因果线（thread）自带完整格式，不截 60、不套 TAG，长度由 readLineV2 的 ≤200 预算管；
+    // 其它来源仍按一行 ≤60 字（read_port 头注释的契约只对非 thread 来源）。
     const text = one.source === 'thread'
       ? String(one.text || '').replace(/\s+/g, ' ').trim()
       : String(one.text || '').replace(/\s+/g, ' ').trim().slice(0, 60)
@@ -62,19 +63,22 @@ export function pickReadLine(db, aid, { query = '', memories = [] } = {}) {
     try {
       const line = one.source === 'thread' ? text : '〔' + (TAG[one.source] || '想起') + '〕' + text
       const at = new Date().toISOString()
+      // W5（审查 P1-12）：记的是「挑中」不是「真进提示词」，加 stage 区分
       db.prepare('INSERT INTO events(id, agent_id, type, payload, created_at) VALUES(?,?,?,?,?)').run(
         'evt_' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
-        aid, 'read.port.pick', JSON.stringify({ source: one.source, id: one.id, chars: line.length }), at)
-      // 2026-12-08（W3 审查 P1-6）：event.inject 以前写死 budget:0/cut:false，审计看到的截断信息全是假的。
-      const injBudget = Number(injectBudgetOf(db, aid, 'memory')) || 0
-      db.prepare('INSERT INTO events(id, agent_id, type, payload, created_at) VALUES(?,?,?,?,?)').run(
-        'evt_' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
-        aid, 'event.inject', JSON.stringify({ id: one.id, chars: line.length, budget: injBudget, cut: injBudget > 0 && line.length > injBudget, channel: 'read_port' }), at)
-      try { recordSurfaced(db, aid, [{ id: one.id, text: line, via: 'cue', ref_kind: String(one.id).split('_')[0] }]) } catch { /* surfaced 失败不影响挑条 */ }
-      // W5：因果线走自己的账（event.causal.inject），与事件行的 event.inject 分开
+        aid, 'read.port.pick', JSON.stringify({ source: one.source, id: one.id, chars: line.length, stage: 'pick' }), at)
       if (one.source === 'thread') {
+        // W5（审查 P1-2）：因果线只记 event.causal.inject，不再混写 event.inject（那是事件标题的账），
+        // 否则统计口径会把线算成「事件标题注入」。
         try { recordInject(db, aid, { seed: one.id, edgeIds: (one.meta && one.meta.edges) || [], chars: line.length }, { channel: 'read_port' }) } catch { /* 只记账 */ }
+      } else {
+        // 2026-12-08（W3 审查 P1-6）：event.inject 以前写死 budget:0/cut:false，审计看到的截断信息全是假的。
+        const injBudget = Number(injectBudgetOf(db, aid, 'memory')) || 0
+        db.prepare('INSERT INTO events(id, agent_id, type, payload, created_at) VALUES(?,?,?,?,?)').run(
+          'evt_' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+          aid, 'event.inject', JSON.stringify({ id: one.id, chars: line.length, budget: injBudget, cut: injBudget > 0 && line.length > injBudget, channel: 'read_port' }), at)
       }
+      try { recordSurfaced(db, aid, [{ id: one.id, text: line, via: 'cue', ref_kind: String(one.id).split('_')[0] }]) } catch { /* surfaced 失败不影响挑条 */ }
     } catch { /* 记账失败不影响挑条 */ }
     return {
       source: one.source, id: one.id, text, line: one.source === 'thread' ? text : `〔${TAG[one.source] || '想起'}〕${text}`,
