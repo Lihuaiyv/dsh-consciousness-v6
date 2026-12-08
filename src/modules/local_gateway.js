@@ -249,7 +249,7 @@ function pump() {
  * 往通道里放一个任务。**这是唯一的入口**（local_llm.js 的 localComplete 也走这里）。
  * 嵌套调用（已经在槽里）就地执行：不再排队，避免一个槽等自己。
  */
-export function enqueue(db, { lane = 'normal', label = '', priority = PRIORITY.normal, timeoutMs = 120000, run } = {}) {
+export function enqueue(db, { lane = 'normal', label = '', priority = PRIORITY.normal, timeoutMs = 120000, block = null, run } = {}) {
   if (typeof run !== 'function') return Promise.reject(new Error('gateway: no run'))
   const wait = Math.max(1000, Number(timeoutMs) || 120000)
   const labelOf = String(label || '').slice(0, 48)
@@ -268,7 +268,8 @@ export function enqueue(db, { lane = 'normal', label = '', priority = PRIORITY.n
       label: labelOf,
       // 2026-11-22：块在入队时定下来。先看标签里明确写的前缀，再看 lane——
       // 不能拿任意标签去猜（实验里 label 写成 "demo-A" 会被判成聊天块）。
-      block: blockOfTask(labelOf, laneOf),
+      // 2026-12-08（W3-5，P-07）：调用方显式给了 block 就用它（向量按用途分块）。
+      block: block != null ? blockOf(block) : blockOfTask(labelOf, laneOf),
       priority: Math.max(0, Number(priority) || 0),
       timeoutMs: wait,
       enqueuedAt: Date.now(),
@@ -523,11 +524,11 @@ export async function gatewayChat(db, req = {}) {
 }
 
 /** 向量：批量，走同一条队列。返回 number[][]。 */
-export async function gatewayEmbed(db, inputs, { timeoutMs = 20000, priority = PRIORITY.embed, label = 'embed' } = {}) {
+export async function gatewayEmbed(db, inputs, { timeoutMs = 20000, priority = PRIORITY.embed, label = 'embed', block = null } = {}) {
   const list = (Array.isArray(inputs) ? inputs : [inputs]).map((x) => String(x == null ? '' : x))
   if (!list.length) return []
   return enqueue(db, {
-    lane: 'embed', label, priority, timeoutMs,
+    lane: 'embed', label, priority, timeoutMs, block,
     run: async ({ signal, leftMs }) => {
       if (!(await ensureServer())) throw new Error('local not running')
       const j = await postJson('/api/embed', { model: GATEWAY.embed.model, input: list, keep_alive: GATEWAY.embed.keepAlive }, { signal, timeoutMs: leftMs })

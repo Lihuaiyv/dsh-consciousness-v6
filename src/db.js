@@ -348,6 +348,26 @@ CREATE TABLE IF NOT EXISTS event_members(
 CREATE INDEX IF NOT EXISTS idx_evm_frag ON event_members(fragment_id);
 CREATE INDEX IF NOT EXISTS idx_evm_ev ON event_members(event_id);
 
+-- 2026-12-08（W0#9）：夜间/切事每一步的账本。有行=跑过；failed>0 但没盖 done 章 → 下轮重试。
+CREATE TABLE IF NOT EXISTS pipeline_runs(
+  id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, day TEXT NOT NULL,
+  step TEXT NOT NULL, ok INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0,
+  ms INTEGER, at TEXT NOT NULL, detail TEXT);
+CREATE INDEX IF NOT EXISTS idx_prun_agent_day ON pipeline_runs(agent_id, day, at DESC);
+
+-- 2026-12-08（W2#3）：件的「命运/状态」单独一张，读口按它挑，不回写 events_v2 的业务列。
+CREATE TABLE IF NOT EXISTS event_state(
+  event_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, day TEXT NOT NULL,
+  status TEXT, want REAL NOT NULL DEFAULT 0, weight REAL NOT NULL DEFAULT 0.5,
+  heat REAL NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_est_agent_day ON event_state(agent_id, day);
+
+-- 2026-12-08（W2#2）：轮 → 件 的桥（一个 turn 属于哪件；补缺口、因果回指都用它）。
+CREATE TABLE IF NOT EXISTS turn_bridge(
+  turn_id TEXT NOT NULL, agent_id TEXT NOT NULL, event_id TEXT NOT NULL,
+  at TEXT NOT NULL, why TEXT, PRIMARY KEY (turn_id, agent_id, event_id));
+CREATE INDEX IF NOT EXISTS idx_tb_event ON turn_bridge(event_id);
+
 -- 热库：当前在用的那一版。可合并/拆分/改名/沉底，每变一次出新版，旧版 active=0 留档。
 CREATE TABLE IF NOT EXISTS hot_events(
   id TEXT PRIMARY KEY, agent_id TEXT NOT NULL,
@@ -449,13 +469,24 @@ CREATE TABLE IF NOT EXISTS memory_timeline(
 CREATE INDEX IF NOT EXISTS idx_tl_mem ON memory_timeline(agent_id, memory_id, seq);
 CREATE INDEX IF NOT EXISTS idx_tl_at ON memory_timeline(agent_id, at);
 
+-- 2026-12-07（W1-6）：用户说「忘」的只追加账。硬清不许删它（谁被忘过的唯一证据）。
+CREATE TABLE IF NOT EXISTS forgotten_turn(
+  memory_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+  at TEXT NOT NULL, actor TEXT NOT NULL DEFAULT 'user', undone_at TEXT,
+  -- 2026-12-07（W1-deep3）：无链记忆按入库时间 ±12h 近似记的，标 1；读口照常按 turn 过滤
+  approx INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_forgot_turn ON forgotten_turn(agent_id, undone_at);
+
 -- 检索回放日志：每次召回一行，用来调阈值（scene / 候选数 / 过门数 / 注入量 / 耗时）。
 -- 只用于观测，不进任何召回路径；默认留 30 天。
 CREATE TABLE IF NOT EXISTS retrieval_log(
   id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, at TEXT NOT NULL,
   scene TEXT NOT NULL, query TEXT NOT NULL DEFAULT '', why TEXT,
   counts TEXT, kept TEXT, dropped TEXT,
-  items INTEGER NOT NULL DEFAULT 0, tokens INTEGER NOT NULL DEFAULT 0, ms INTEGER);
+  items INTEGER NOT NULL DEFAULT 0, tokens INTEGER NOT NULL DEFAULT 0, ms INTEGER,
+  -- 2026-12-07（W1-7）：拆开记「相关命中 / 配额补位 / 进块 / 用上」，别再用一个 items 糊在一起
+  hit_n INTEGER NOT NULL DEFAULT 0, quota_n INTEGER NOT NULL DEFAULT 0,
+  injected_n INTEGER NOT NULL DEFAULT 0, used_n INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_rlog_agent ON retrieval_log(agent_id, at DESC);
 
 -- ================= 记忆汇流（confluence）=================
@@ -523,6 +554,8 @@ CREATE TABLE IF NOT EXISTS reflect_cursor(
 CREATE TABLE IF NOT EXISTS surfaced_items(
   id TEXT PRIMARY KEY, agent_id TEXT NOT NULL,
   memory_id TEXT, kind TEXT NOT NULL DEFAULT 'related', text TEXT NOT NULL,
+  -- 2026-12-07（W1-7）：多态外键的种类（mem / ep / raw / far / dry / hev …），观测时别再猜
+  ref_kind TEXT,
   at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0, used_at TEXT);
 CREATE INDEX IF NOT EXISTS idx_surf_agent ON surfaced_items(agent_id, at DESC);
 -- 2026-11-22：浮现队列那条 SELECT 是「每条记忆去 surfaced_items 里查它最近一次出现」，
@@ -1100,6 +1133,14 @@ try { db.exec('CREATE INDEX IF NOT EXISTS idx_event_agent ON events(agent_id, cr
     try { db.exec(`ALTER TABLE memory_items ADD COLUMN ${col} ${spec}`) } catch { /* 已存在 */ }
   }
   // 旧 core/deep 分区标签下线：数据已无任何读取方，旧库直接把列摘掉（新库没有这列，失败即忽略）。
+  try { db.exec('ALTER TABLE forgotten_turn ADD COLUMN approx INTEGER NOT NULL DEFAULT 0') } catch { /* 已存在或表还没建 */ }
+  try { db.exec("ALTER TABLE forgotten_turn ADD COLUMN actor TEXT NOT NULL DEFAULT 'user'") } catch { /* 已存在 */ }
+  try { db.exec('ALTER TABLE forgotten_turn ADD COLUMN undone_at TEXT') } catch { /* 已存在 */ }
+  try { db.exec('ALTER TABLE surfaced_items ADD COLUMN ref_kind TEXT') } catch { /* 已存在 */ }
+  try { db.exec('ALTER TABLE retrieval_log ADD COLUMN hit_n INTEGER NOT NULL DEFAULT 0') } catch { /* 已存在 */ }
+  try { db.exec('ALTER TABLE retrieval_log ADD COLUMN quota_n INTEGER NOT NULL DEFAULT 0') } catch { /* 已存在 */ }
+  try { db.exec('ALTER TABLE retrieval_log ADD COLUMN injected_n INTEGER NOT NULL DEFAULT 0') } catch { /* 已存在 */ }
+  try { db.exec('ALTER TABLE retrieval_log ADD COLUMN used_n INTEGER NOT NULL DEFAULT 0') } catch { /* 已存在 */ }
   try { db.exec('ALTER TABLE memory_items DROP COLUMN tier') } catch { /* 已不存在 / 老 SQLite 不支持 */ }
   try { db.exec('ALTER TABLE fact_archive DROP COLUMN tier') } catch { /* 已不存在 / 老 SQLite 不支持 */ }
   // 存根也带出生那一刻的感觉：查旧账时能看见「当初记这句时什么心情」。

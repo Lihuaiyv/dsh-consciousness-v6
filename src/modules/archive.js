@@ -14,6 +14,7 @@
 
 import crypto from 'node:crypto'
 import { now, localDay, localDayBounds } from '../db.js'
+import { forgottenTurnIds } from './visibility.js'
 import { feelIdIn, feelIdsOnDay } from './feel.js'
 import { nid } from '../kernel.js'
 import { cleanLine, cleanUserText, looksLikeRuntimeNoise } from '../text.js'
@@ -131,19 +132,20 @@ export function appendTurn(db, aid, input = {}) {
     // 有轮次号：同一轮同一角色**同文本**才算重放。重放同一轮时轮次号不变，id 也稳。
     // 2026-12-07（W0-A）：原来不看文本——一轮里第二段回话 / 用户连发第二句会被当重放直接扔掉（M-01/M-02）。
     // 不能按文本去重到「跨轮」：问答里「好」「嗯」前后两轮说得一模一样是常事，所以 text 条件只加在 turn_id 相等的查询里。
-    const same = db.prepare('SELECT id,seq FROM fragments WHERE session_id=? AND role=? AND turn_id=? AND text=?')
-      .get(sessionId, role, turnId, text)
+    // 2026-12-08（横审 J1）：去重和算 seq 都要带 agent_id——原来只看 session_id，
+    // 同一段物理会话换了命名空间（dsh: / session- / 裸 uuid）就会被当成两个会话重复写入。
+    const same = db.prepare('SELECT id,seq FROM fragments WHERE agent_id=? AND session_id=? AND role=? AND turn_id=? AND text=?')
+      .get(owner, sessionId, role, turnId, text)
     if (same) return { id: same.id, seq: Number(same.seq), duplicate: true }
   } else {
     // 老调用方没给轮次号：沿用「同会话同角色同文本 3 秒内算重放」的老办法。
     const since = new Date(Date.parse(at) - 3000).toISOString()
-    const near = db.prepare(`SELECT id,seq FROM fragments WHERE session_id=? AND role=? AND text=? AND created_at>=?
-      ORDER BY created_at DESC LIMIT 1`).get(sessionId, role, text, since)
+    const near = db.prepare(`SELECT id,seq FROM fragments WHERE agent_id=? AND session_id=? AND role=? AND text=? AND created_at>=?
+      ORDER BY created_at DESC LIMIT 1`).get(owner, sessionId, role, text, since)
     if (near) return { id: near.id, seq: Number(near.seq), duplicate: true }
   }
   const old = db.prepare('SELECT id,seq FROM fragments WHERE id=?').get(id)
   if (old) return { id, seq: Number(old.seq), duplicate: true }
-  const seq = Number(db.prepare('SELECT COALESCE(MAX(seq),0)+1 n FROM fragments WHERE session_id=?').get(sessionId).n)
   // 2026-11-19 主人定：子代理会话照进碎片库（审计用），标记来源；切事读口按会话来源跳过。
   const isSubSession = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId)
   let metaOut = input.meta ? (typeof input.meta === 'string' ? input.meta : JSON.stringify(input.meta)) : null
@@ -160,12 +162,15 @@ export function appendTurn(db, aid, input = {}) {
     } catch { /* 找不到父轮就空着，不编 */ }
     metaOut = JSON.stringify(m)
   }
-  db.prepare(`INSERT INTO fragments(id,agent_id,session_id,turn_id,seq,role,text,tool,meta,created_at,day,form,snapshot,antecedents)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-    id, owner, sessionId, turnId, seq, role, text,
+  // 2026-12-07（W1-deep5）：「算 seq」和「插入」合成一句——两个写手（插件 + 脚本）同时进来也不会撞号。
+  const insRow = db.prepare(`INSERT INTO fragments(id,agent_id,session_id,turn_id,seq,role,text,tool,meta,created_at,day,form,snapshot,antecedents)
+    SELECT ?,?,?,?,COALESCE(MAX(seq),0)+1,?,?,?,?,?,?,?,?,? FROM fragments WHERE agent_id=? AND session_id=?
+    RETURNING seq`).get(
+    id, owner, sessionId, turnId, role, text,
     input.tool || null, metaOut, at, dayOf(at),
-    form, snapshot, antecedents,
+    form, snapshot, antecedents, owner, sessionId,
   )
+  const seq = Number(insRow && insRow.seq) || 0
   try { db.prepare('INSERT INTO raw_fts(id,text) VALUES(?,?)').run(id, text) } catch { /* 索引失败不挡原文 */ }
   return { id, seq, duplicate: false }
 }
@@ -789,12 +794,37 @@ export function recentDiaryLines(db, aid, days = 3, maxChars = 200) {
   const since = new Date(Date.now() - days * DAY_MS).toISOString().slice(0, 10)
   const rows = db.prepare('SELECT day,text,highlights,refs FROM diaries WHERE agent_id=? AND day>=? ORDER BY day DESC LIMIT ?')
     .all(aid, since, days)
+  // 2026-12-08（横审 J3）：日记注入也要过忘口——被忘的日子不能以「我自己写的日记」身份回到提示里。
+  let forget = new Set()
+  try { forget = forgottenTurnIds(db, aid) } catch { /* 老库没有忘口 */ }
+  const isDowngraded = (refs, day) => {
+    if (!forget.size) return false
+    const evs = Array.isArray(refs.events) ? refs.events : []
+    if (evs.length) {
+      try {
+        const t = db.prepare(`SELECT DISTINCT f.turn_id tid FROM event_members m JOIN fragments f ON f.id=m.fragment_id
+          WHERE m.event_id IN (${evs.map(() => '?').join(',')})`).all(...evs)
+        return t.some((x) => x.tid && forget.has(String(x.tid)))
+      } catch { return false }
+    }
+    // 旧篇没有 refs：按「被忘的那天」兜底。at 是 UTC，日记 day 是本地日，不能拿日期前 10 位直接比。
+    // 已撤销（undone_at 有值）的不算还忘着。
+    try {
+      const rows = db.prepare('SELECT at FROM forgotten_turn WHERE agent_id=? AND undone_at IS NULL').all(aid)
+      return rows.some((x) => {
+        const t = new Date(x.at)
+        return Number.isFinite(t.getTime()) && localDay(t) === String(day)
+      })
+    } catch { return false }
+  }
   return rows.map((r) => {
     const hs = safeJson(r.highlights, [])
     const refs = safeJson(r.refs, {})
+    if (isDowngraded(refs, r.day)) return '- ' + `〔日记 ${r.day}｜这天有一部分已经不说了〕`
     const nEp = Array.isArray(refs.episodes) ? refs.episodes.length : 0
     const nFact = Array.isArray(refs.facts) ? refs.facts.length : 0
-    const nFrag = Number(refs.fragments) || 0
+    // 2026-12-08（竖审）：W2 起 refs.fragments 是数组，老的 rules 篇还是数字——两种都要认，否则新日记「N 段原文」恒 0。
+    const nFrag = Array.isArray(refs.fragments) ? refs.fragments.length : (Number(refs.fragments) || 0)
     const body = String(r.text || '').split('\n').slice(1).join(' ').trim()
     const rawSum = hs.length ? hs.slice(0, 2).join('；') : body
     const sum = trim(rawSum, maxChars)

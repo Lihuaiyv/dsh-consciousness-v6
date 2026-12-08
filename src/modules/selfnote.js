@@ -59,19 +59,24 @@ const shortDay = (d) => String(d || '').slice(5)
 
 /**
  * 注入用的那几行。
- * 今天是「早些时候我写下的」，往前两天合并成一行，别一句占一大段。
+ * 今天是「早些时候我写下的」，往前三天内合并成一行；更早的标真实日期，别冒充「前两天」。
+ * 2026-12-07（W1-3）：以前取最近 2 条、不限天数，25 天前的笔记也写成「前两天写下的」。
  * @returns {string[]}
  */
 export function selfNoteLines(db, aid, opt = {}) {
   const today = opt.today || now().slice(0, 10)
   const notes = readNotes(db, aid)
   if (!notes.length) return []
+  const windowDays = Math.max(1, Math.min(7, Number(opt.windowDays == null ? 3 : opt.windowDays)))
+  const diff = (day) => Math.round((Date.parse(today + 'T00:00:00Z') - Date.parse(String(day) + 'T00:00:00Z')) / 86400000)
   const todayNote = notes.find((x) => x.day === today)
-  const older = notes.filter((x) => x.day !== today).slice(0, 2)
+  const recent = notes.filter((x) => x.day !== today && diff(x.day) >= 0 && diff(x.day) <= windowDays).slice(0, 2)
+  const olderNote = notes.find((x) => x.day !== today && diff(x.day) > windowDays)
   const out = []
   if (todayNote) out.push('早些时候我写下的（现在看可能已经不一样了）：' + clip(todayNote.text, 200))
-  if (older.length) {
-    out.push('前两天写下的：' + older.map((x) => shortDay(x.day) + '：' + clip(x.text, 90)).join('；'))
+  if (recent.length) {
+    out.push('前两天写下的：' + recent.map((x) => shortDay(x.day) + '：' + clip(x.text, 90)).join('；'))
   }
+  if (olderNote) out.push('更早写下的（' + shortDay(olderNote.day) + '，不是前两天）：' + clip(olderNote.text, 90))
   return out
 }

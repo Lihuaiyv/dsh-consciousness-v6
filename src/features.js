@@ -47,6 +47,7 @@ import { readLineV2, recordInject } from './modules/event_causal_read.js'
 import { markSurfaced, markMentioned } from './modules/event_drift.js'
 import { collectCandidates, pickOne } from './modules/candidate_pool.js'
 import { unifiedReadOn, pickReadLine } from './modules/read_port.js'
+import { recordSurfaced } from './modules/surfacing.js'
 import { budgetOf as injectBudgetOf } from './modules/inject_budget.js'
 import { markLoopsFired } from './parts/loops/index.js'
 import { detectForgetIntent } from './modules/forget_intent.js'
@@ -196,9 +197,12 @@ export function eventLineForTurn(db, aid, text, { channel = 'chat' } = {}) {
     if (unifiedReadOn(db, aid)) {
       const p = pickReadLine(db, aid, { query: String(text || '') })
       if (!p) return ''
-      try { event(db, aid, 'read.port.pick', { source: p.source, chars: p.line.length, channel }) } catch { /* 只记账 */ }
+      // 2026-12-08（竖审 W3V2-03）：pick 已由 read_port 统一记，这里不再重复记
+      // 2026-12-08（竖审 W3V-03）：不管哪个来源，真拼进提示词就记一条 surfaced_items——
+      // 以前只记 event 源，验收「每次都有对应行」永远绿不了。
+      try { recordSurfaced(db, aid, [{ id: p.id, text: p.line, via: 'cue', ref_kind: String(p.id).split('_')[0] }]) } catch { /* 记不上不影响 */ }
+        try { markSurfaced(db, p.id, { kind: 'cue' }) } catch { /* 想头另记 */ }
       if (p.source === 'event') {
-        try { markSurfaced(db, p.id, { kind: 'cue' }) } catch { /* 记不上不影响 */ }
         try { markMentioned(db, p.id) } catch { /* 同上 */ }
       }
       return p.line
@@ -268,7 +272,11 @@ export function renderSelfRecall(db, aid, one, { channel = 'chat' } = {}) {
  */
 export function selfRecallLineForTurn(db, aid, text, { channel = 'chat' } = {}) {
   try {
-    // 三个来源一起争这一行：事件 / 浮现 / 答应过的事（开环）。
+    // 2026-12-08（竖审 W3V-01）：非网页壳（/chat、微信、QQ）也走同一个出口 eventLineForTurn——
+    // 忘口过滤、read.port.pick、markSurfaced 只有一份，别再让一个壳用、一个壳不用。
+    const line = eventLineForTurn(db, aid, text, { channel })
+    if (line) return line
+    // 旧路的兜底：统一口这轮没撞上时，保留候选池的「浮现/开环」那一路（它自己也有记账）。
     const pool = collectCandidates(db, aid, { query: String(text || ''), limit: 3 })
     return renderSelfRecall(db, aid, pickOne(pool), { channel })
   } catch { return '' }
@@ -278,6 +286,14 @@ export function selfRecallLineForTurn(db, aid, text, { channel = 'chat' } = {}) 
 export function webSelfRecallLine(db, aid, hit) {
   try {
     if (!hit) return ''
+    // 2026-12-08（竖审 W3V-02）：preStep 已经把统一口挑出的那一行存进 _unifiedLine——
+    // 有就直接用，别再 buildEventLine 重渲染一遍（真机里 chars 从 11 变 58 就是这么来的）。
+    if (hit._unifiedLine) {
+      // 2026-12-08（竖审 W3V2-03）：pick 由统一口记，这里不重复
+      try { recordSurfaced(db, aid, [{ id: hit.id, text: hit._unifiedLine, via: 'cue', ref_kind: String(hit.id).split('_')[0] }]) } catch { /* 记不上不影响 */ }
+      try { markSurfaced(db, hit.id, { kind: 'cue' }) } catch { /* 想头另记 */ }
+      return hit._unifiedLine
+    }
     return renderSelfRecall(db, aid, {
       source: 'event', id: hit.id, text: hit.title, detail: hit.story,
       score: Number(hit.score) || 0,
@@ -1745,8 +1761,12 @@ export async function chatReply(db, aid, body) {
     try { R.ingest(db, aid, { text, sessionId: sess, source: 'qq' }) } catch { /* 关系记账失败不影响回复 */ }
     try { enqueueRelationRead(db, aid, { text }) } catch { /* 入队失败下次再说 */ }
     // 纪要：每 6 轮把这段压成一条；事实改成 3 轮抽一次
-    try { narrative = qqNarrativeAfterTurn(db, aid, sess) } catch { narrative = null }
-    try { await qqBatchExtract(db, aid, sess, text, turnSeed) } catch { /* 抽取失败不影响回复 */ }
+    // 2026-12-08（W0#14）：chatReply 的写下线（旁白 + 批抽取）默认关——壳保留，写走 Web 主链。
+    // 打开方式：flags.qq.write = on。
+    if (String(getFlag(db, 'qq.write') || 'off') === 'on') {
+      try { narrative = qqNarrativeAfterTurn(db, aid, sess) } catch { narrative = null }
+      try { await qqBatchExtract(db, aid, sess, text, turnSeed) } catch { /* 抽取失败不影响回复 */ }
+    }
   } else {
     try { event(db, aid, 'chat.stranger', { handle: speakerHandle.slice(0, 32) }) } catch { /* 记账失败不影响回复 */ }
   }

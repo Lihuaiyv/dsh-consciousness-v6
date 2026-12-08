@@ -11,6 +11,7 @@
  */
 
 import { recentRounds } from './buffer.js'
+import { getFlag } from '../kernel.js'
 import { searchRaw, searchFactArchive } from './archive.js'
 import { normalizeName } from './entities.js'
 import { vectorize, cosine } from './fingerprint.js'
@@ -18,6 +19,7 @@ import { retrievability } from './tiers.js'
 import { run as registryRun, has as registryHas } from '../algo/registry.js'
 import { normalizeTerms } from './terms.js'
 import { vectorEnabled } from './vector_switch.js'
+import { forgottenItemIds } from './visibility.js'
 
 /** 证据门：每个场景的准入线（E 的尺度，0~1）。 */
 export const GATE = { S1: 0.35, S2: 0.30, S3: 0.20 }
@@ -462,19 +464,27 @@ export function expandByLinks(db, aid, items, opt = {}) {
 export function searchEpisodes(db, aid, query) {
   const q = String(query || '').trim()
   if (!q) return []
+  // 2026-12-08（W3-2）：T2 = 件。read.port.v2=on 时读 events_v2，off 仍读 episodes。
+  let v2 = 'off'
+  try { v2 = String(getFlag(db, 'read.port.v2') || 'off') } catch { v2 = 'off' }
+  const on = v2 === 'on'
   const found = new Map()
   for (const g of [...grams(q, 2)].slice(0, 8)) {
-    const rows = db.prepare(`SELECT id,day,title,summary,topics,open_loops FROM episodes
-      WHERE agent_id=? AND (title LIKE ? OR summary LIKE ? OR topics LIKE ?)
-      ORDER BY day DESC LIMIT 20`).all(aid, `%${g}%`, `%${g}%`, `%${g}%`)
+    const rows = on
+      ? db.prepare(`SELECT id, day, title, summary, cues, start_at FROM events_v2
+        WHERE agent_id=? AND (status IS NULL OR status<>'closed') AND (title LIKE ? OR summary LIKE ? OR cues LIKE ?)
+        ORDER BY day DESC LIMIT 20`).all(aid, `%${g}%`, `%${g}%`, `%${g}%`)
+      : db.prepare(`SELECT id, day, title, summary, topics, open_loops FROM episodes
+        WHERE agent_id=? AND (title LIKE ? OR summary LIKE ? OR topics LIKE ?)
+        ORDER BY day DESC LIMIT 20`).all(aid, `%${g}%`, `%${g}%`, `%${g}%`)
     for (const r of rows) if (!found.has(r.id)) found.set(r.id, r)
   }
   return [...found.values()].map((r) => ({
     partition: 'T2', id: r.id,
     text: [r.day, r.title, r.summary].filter(Boolean).join(' · ').slice(0, 400),
     day: r.day,
-    // 阶段 C：带上 created_at，memoryTag 才能贴「多久以前」；没有它，纪要进注入就是无时间的。
-    created_at: r.day ? r.day + 'T00:00:00.000Z' : null,
+    // 阶段 C：带上 created_at，memoryTag 才能贴「多久以前」；件用 start_at。
+    created_at: on ? (r.start_at || (r.day ? r.day + 'T00:00:00.000Z' : null)) : (r.day ? r.day + 'T00:00:00.000Z' : null),
   }))
 }
 
@@ -1110,5 +1120,13 @@ export function retrieve(db, aid, query, opt = {}) {
       items = next
     }
   }
+  // 2026-12-07（W1-6c）：读口出口兜一次忘口——被忘轮次对应的记忆不许进块。
+  try {
+    // 2026-12-07（W1-deep）：mem / raw / far 三层都过忘口，不再只查 memory_items。
+    if (items.length) {
+      const drop = forgottenItemIds(db, aid, items)
+      if (drop.size) items = items.filter((x) => !drop.has(String(x.id)))
+    }
+  } catch { /* 忘口读不到就不过滤，不让读口整段坏 */ }
   return { scene, why, items, buffer, debug }
 }

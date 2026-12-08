@@ -11,6 +11,7 @@
  */
 
 import { now, localDay, localDayBounds, clockHm } from '../db.js'
+import { forgottenTurnIds } from './visibility.js'
 import { nid, getParam, model } from '../kernel.js'
 import { foldValueWeights } from './sangguan/vweights.js'
 import { feelIdsOnDay } from './feel.js'
@@ -328,10 +329,34 @@ function splitLongEpisode(db, aid, day, ep) {
 export function collectCandidates(db, aid, day) {
   const d = String(day || dayOf(now()))
   const out = []
+  // 2026-12-07（W2-4）：素材读 events_v2 件；有件的那天以件为准，不再和旧 episodes 重复。
+  let ev2N = 0
+  try {
+    const evs = db.prepare(`SELECT id, session_id, start_at, end_at, title, summary, created_at, turn_ids FROM events_v2
+      WHERE agent_id=? AND day=? ORDER BY COALESCE(start_at, created_at)`).all(aid, d)
+    // 2026-12-08（横竖审）：件里任一成员轮被忘，整件不进日记素材（摘要也可能带着忘掉的话）。
+    const forget = forgottenTurnIds(db, aid)
+    const live = evs.filter((e) => {
+      if (!forget.size) return true
+      let turns = []
+      try { turns = JSON.parse(e.turn_ids || '[]') } catch { turns = [] }
+      return !turns.some((t) => forget.has(String(t)))
+    })
+    ev2N = live.length
+    for (const e of live) {
+      out.push({
+        kind: 'ep', id: String(e.id), parent_id: null, virtual: false, session_id: e.session_id,
+        day: d, title: String(e.title || clip(e.summary, 24)), summary: String(e.summary || ''),
+        start_at: e.start_at, end_at: e.end_at, turns: 0, importance: 0.6, poignancy: null,
+        open_loops: [], created_at: e.created_at, source: 'ev2',
+      })
+    }
+  } catch { /* 老库还没有件表 */ }
   try {
     const eps = db.prepare(`SELECT id,session_id,start_at,end_at,turns,title,summary,topics,open_loops,
       importance,poignancy,created_at FROM episodes WHERE agent_id=? AND day=?
       ORDER BY COALESCE(end_at,start_at,created_at) DESC`).all(aid, d)
+    if (ev2N) eps.length = 0
     for (const e of eps) {
       const title = String(e.title || '').trim()
       if (!title && Number(e.turns || 0) <= 1) continue
@@ -1267,9 +1292,13 @@ export async function buildDiaryV2(db, aid, day, opt = {}) {
     mood: ctx.affect ? `${ctx.affect.label} ${Number(ctx.affect.intensity).toFixed(2)}` : null,
     highlights: JSON.stringify(picked.scenes.map((s) => clip(s.title, 30))),
     refs: JSON.stringify({
-      episodes: flatScenes.filter((s) => s.kind === 'ep').map((s) => s.id),
+      // 2026-12-07（W2-4）：refs 改 v2——events 指件、fragments 是数组（以前是计数）
+      v: 2,
+      day: d,
+      events: flatScenes.filter((s) => String(s.id || '').startsWith('ev2_')).map((s) => s.id),
+      episodes: flatScenes.filter((s) => s.kind === 'ep' && !String(s.id || '').startsWith('ev2_')).map((s) => s.id),
       facts: flatScenes.filter((s) => s.kind === 'fact').map((s) => s.id),
-      fragments: flatScenes.reduce((n, s) => n + Number(s.turns || 0), 0),
+      fragments: [],
       scenes: flatScenes.map((s) => ({ id: s.id, title: clip(s.title, 40) })),
       write: { rewritten_from: old ? old.source : null, version_from: old ? Number(old.version) : 0 },
     }),
@@ -1305,7 +1334,13 @@ export function writeStub(db, aid, day, opt = {}) {
     text,
     mood: ctx.affect ? `${ctx.affect.label} ${Number(ctx.affect.intensity).toFixed(2)}` : null,
     highlights: JSON.stringify(cands.slice(0, 4).map((c) => clip(c.title, 30))),
-    refs: JSON.stringify({ episodes: cands.filter((c) => c.kind === 'ep').map((c) => c.id), facts: cands.filter((c) => c.kind === 'fact').map((c) => c.id), fragments: 0, scenes: [] }),
+    refs: JSON.stringify({
+      v: 2, day: d,
+      events: cands.filter((c) => String(c.id || '').startsWith('ev2_')).map((c) => c.id),
+      episodes: cands.filter((c) => c.kind === 'ep' && !String(c.id || '').startsWith('ev2_')).map((c) => c.id),
+      facts: cands.filter((c) => c.kind === 'fact').map((c) => c.id),
+      fragments: [], scenes: [],
+    }),
     source: 'stub',
     late: Number(opt.late) === 1 ? 1 : 0,
     context: JSON.stringify({

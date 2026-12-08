@@ -53,7 +53,16 @@ export function seedsV2(db, aid, text, { nowMs = Date.now(), limit = 3, minAgeMi
   const t = String(text || '').trim()
   if (!t) return []
   let rows = []
-  try { rows = db.prepare('SELECT id, title, day, start_at, end_at, status, cues, extra FROM events_v2 WHERE agent_id=?').all(aid) } catch { return [] }
+  // 2026-12-08（竖审 W3V2-02）：状态以 event_state 为准（events_v2.status 降级成副本）——
+  // 否则两张表各写各的，重切时会出现「一边 closed、一边 null」的分叉。
+  try {
+    rows = db.prepare(`SELECT e.id, e.title, e.day, e.start_at, e.end_at,
+      COALESCE(s.status, e.status) AS status, e.cues, e.extra
+      FROM events_v2 e LEFT JOIN event_state s ON s.event_id = e.id
+      WHERE e.agent_id=? AND (COALESCE(s.status, e.status) IS NULL OR COALESCE(s.status, e.status)<>'closed')`).all(aid)
+  } catch {
+    try { rows = db.prepare("SELECT id, title, day, start_at, end_at, status, cues, extra FROM events_v2 WHERE agent_id=? AND (status IS NULL OR status<>'closed')").all(aid) } catch { return [] }
+  }
   const df = new Map()
   const cueMap = new Map()
   for (const r of rows) {
@@ -77,7 +86,34 @@ export function seedsV2(db, aid, text, { nowMs = Date.now(), limit = 3, minAgeMi
     }
     if (score > 0) out.push({ id: r.id, title: r.title, score, hits, end_at: r.end_at })
   }
-  out.sort((a, b) => b.score - a.score || String(b.end_at).localeCompare(String(a.end_at)))
+  // 2026-12-08（W3-6）：抓手太少（模型只挑 2~6 个专名），用户原话常撞不上。补一路：
+  // 用件 summary 的 2-gram 当低价撞点（0.3/颗）。summary 是模型写的概括、不是原话，
+  // 不构成「用答案验答案」；标题仍不当证据（通用标题会污染，已实测回退）。
+  for (const r of rows) {
+    const s2 = String(r.summary || '').replace(/\s+/g, '')
+    if (s2.length < 4) continue
+    let add = 0
+    const seenG = new Set()
+    for (let i = 0; i + 2 <= s2.length; i++) {
+      const g = s2.slice(i, i + 2)
+      if (seenG.has(g)) continue
+      seenG.add(g)
+      if (t.includes(g)) add += 0.3
+    }
+    if (add <= 0) continue
+    const hit = out.find((x) => x.id === r.id)
+    if (hit) hit.score += add
+    else out.push({ id: r.id, title: r.title, score: add, hits: [], end_at: r.end_at })
+  }
+  // 2026-12-08（W3-6 评测）：排序加时间衰减——「想起」应偏向近的件；同一句话在同主题老件里
+  // 也撞得上时，不能让 11 月的老件压过昨天刚发生的事。半衰期 60 天，保留 score 做 tiebreak。
+  out.sort((a, b) => {
+    const da = (nowMs - Date.parse(a.end_at)) / 864e5
+    const db_ = (nowMs - Date.parse(b.end_at)) / 864e5
+    const sa = a.score * Math.pow(0.5, Math.max(0, da) / 60)
+    const sb = b.score * Math.pow(0.5, Math.max(0, db_) / 60)
+    return sb - sa || String(b.end_at).localeCompare(String(a.end_at))
+  })
   const fg = forgotten || forgottenTurnIds(db, aid)
   return out.filter((s) => !eventHidden(db, aid, s.id, fg)).slice(0, limit)
 }

@@ -19,6 +19,7 @@ import { defaultAgentId } from '../modules/conversations.js'
 import { tickExtraction, tickExtractionMerged } from '../modules/extract_queue.js'
 import { runNightly, dueDiaryDays, hasDiaryMaterial } from '../modules/nightly.js'
 import { buildDiary } from '../modules/archive.js'
+import { feelIdsOnDay } from '../modules/feel.js'
 import { nightlySweep, sweepMerges, judgeSweepMerges } from '../modules/intent.js'
 import { repairPending, repairOldDiaries, defaultDiaryChat } from '../modules/diary.js'
 import { getFlag, setFlag, model } from '../kernel.js'
@@ -49,16 +50,25 @@ export async function catchUpDiaryDays(db, aid, opt = {}) {
   const days = Array.isArray(opt.days) ? opt.days : []
   const limit = Math.max(1, Math.min(5, Number(opt.limit == null ? 3 : opt.limit)))
   const done = []
-  for (const day of days.slice(0, limit)) {
+  let okN = 0
+  // 2026-12-07（W1-deep2）：按「写成几篇」推进，不按「试过几天」——失败 / pending 的天不占名额，
+  // 否则最老几天一直失败会把后面十八天永久堵死。
+  for (const day of days) {
+    if (okN >= limit) break
     if (!hasDiaryMaterial(db, aid, day)) continue
     try {
+      // 2026-12-08（竖审）：不传 `chat: null` 键——resolveChat 见键即用，会把「去问全局模型」短路成 null，
+      // 补写就永远走规则稿。只有真有 chat 时才传；没有就显式走 v1 规则稿。
+      const chat = typeof opt.chat === 'function' ? opt.chat : null
       const built = await buildDiary(db, aid, day, {
         summarize: opt.summarize || null,
         late: 1,
-        chat: opt.chat || null,
-        v1: opt.v1 === true,
+        ...(chat ? { chat } : {}),
+        v1: opt.v1 === true || (!chat && !opt.summarize),
       })
-      done.push({ day, built: built && built.text ? built.day : null, source: built ? built.source : null, pending: !!(built && built.pending) })
+      const ok = !!(built && built.text)
+      if (ok) okN++
+      done.push({ day, built: ok ? built.day : null, source: built ? built.source : null, pending: !!(built && built.pending) })
     } catch (e) {
       done.push({ day, error: String(e && e.message) })
     }
@@ -217,9 +227,12 @@ export function createWorkers(deps) {
         if (entryOn) {
           const todo = days.filter((day) => hasDiaryMaterial(d, aid, day))
           caught = await catchUpDiaryDays(d, aid, { days: todo, summarize, limit: 3 })
-          __probe('diary-catchup(' + reason + ') aid=' + aid.slice(0, 8) + ' todo=' + todo.length + ' done=' + caught.filter((x) => x.built).length)
+          const builtN = caught.filter((x) => x.built).length
+          const failN = caught.filter((x) => !x.built).length
+          __probe('diary-catchup(' + reason + ') aid=' + aid.slice(0, 8) + ' todo=' + todo.length + ' built=' + builtN + ' failed=' + failN)
         }
-        if (!entryOn || !caught.length) {
+        // 2026-12-07（W1-deep2）：判「真写成几篇」，一篇都没写成才回旧路。
+        if (!entryOn || !caught.some((x) => x.built)) {
           for (const day of days) {
             // 那天的原文一句都没有（一直没开机）就不写：日记不编不存在的一天。
             if (!hasDiaryMaterial(d, aid, day)) continue
@@ -554,12 +567,47 @@ export function createWorkers(deps) {
                   })
                   // 2026-11-19：重切 = 那天旧件清掉重写（默认 on；off 退回「只追加、幂等跳过」）
                   const replace = String(getFlag(d, 'events.cut.v2.replace') || 'on') !== 'off'
-                  const w = writeEventsV2(d, aid, { day: dDay, events: out.events, replace })
-                  setFlag(d, doneKey, last)
+                  // 2026-12-08（竖审）：件带 feel——切事不产 feel，这里按当天 feel 顺序对齐（没有就留空）。
+                  let feels = []
+                  try { feels = feelIdsOnDay(d, aid, dDay) } catch { feels = [] }
+                  // 按顺序一对一。件比情绪多时多出来的留空——不能把最后一条情绪贴到后面每一件上。
+                  const eventsWithFeel = (out.events || []).map((e, i) => (feels[i] ? { ...e, feelId: feels[i] } : e))
+                  const w = writeEventsV2(d, aid, { day: dDay, events: eventsWithFeel, replace })
+                  // 2026-12-08（判官 H-01）：writeEventsV2「整批不写」是不抛错的——failed>0 时
+                  // 不能记成功、更不能盖 done 章，否则那天的事件永远空、账上还全绿。
+                  const rejected = Number(w.failed || 0) > 0
+                  try {
+                    d.prepare(`INSERT INTO pipeline_runs(id, agent_id, day, step, ok, failed, ms, at, detail)
+                      VALUES(?,?,?,?,?,?,?,?,?)`).run(
+                      'pr_' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                      aid, dDay, 'cut-v4', rejected ? 0 : 1, Number(w.failed || 0), null, new Date().toISOString(),
+                      JSON.stringify({ added: w.added, skipped: w.skipped, events: (out.stats && out.stats.events) || 0, replace, rejected }))
+                    if (rejected) {
+                      d.prepare('INSERT INTO events(id, agent_id, type, payload, created_at) VALUES(?,?,?,?,?)').run(
+                        'evt_' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                        aid, 'events.cut.degraded',
+                        JSON.stringify({ day: dDay, failed: w.failed, errors: (w.errors || []).slice(0, 3) }),
+                        new Date().toISOString())
+                    }
+                  } catch { /* 老库没有账本 */ }
+                  if (!rejected) setFlag(d, doneKey, last)
                   __probe('event-cut-v2(' + reason + ') aid=' + aid.slice(0, 8) + ' day=' + dDay
                     + ' seg=' + out.stats.segments + ' events=' + out.stats.events + ' calls=' + out.stats.calls
                     + ' added=' + w.added + ' skipped=' + w.skipped + ' failed=' + w.failed)
                 } catch (e) {
+                  // 2026-12-08（W0#9）：失败也进账本 + events（不盖 done 章，下轮重试）
+                  try {
+                    d.prepare(`INSERT INTO pipeline_runs(id, agent_id, day, step, ok, failed, ms, at, detail)
+                      VALUES(?,?,?,?,?,?,?,?,?)`).run(
+                      'pr_fail_' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                      aid, dDay, 'cut-v4', 0, 1, null, new Date().toISOString(),
+                      String((e && e.message) || e).slice(0, 200))
+                    d.prepare('INSERT INTO events(id, agent_id, type, payload, created_at) VALUES(?,?,?,?,?)').run(
+                      'evt_' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+                      aid, 'events.cut.fail',
+                      JSON.stringify({ day: dDay, reason: String(reason || ''), err: String((e && e.message) || e).slice(0, 200) }),
+                      new Date().toISOString())
+                  } catch { /* 账本失败不影响重试 */ }
                   __probe('event-cut-v2-err(' + reason + ') day=' + dDay + ':' + (e && e.message))
                 }
               }

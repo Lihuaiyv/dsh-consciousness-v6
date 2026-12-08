@@ -279,6 +279,8 @@ export function retrieveAsOf(db, aid, query, opt = {}) {
       scene: 'ASOF', query: String(query || ''), why: { range, topic: q },
       counts: { cand: ids.length, rows: rows.length, kept: items.length }, dropped,
       kept: picked.map((x) => x.id), items: picked.length, tokens: 0, ms: out.ms,
+      // 2026-12-07（W1-deep2）：「那时」只读补行，命中数记下，进块不算 S1
+      hit_n: picked.length, quota_n: 0, injected_n: 0, used_n: 0,
     })
   }
   return out

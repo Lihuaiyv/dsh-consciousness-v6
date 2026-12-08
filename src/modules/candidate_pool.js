@@ -16,8 +16,9 @@
  * 验收：注入 token 中位不涨 >10%，命中率不掉。见问题登记 D30。
  */
 import { recallEvents } from './event_recall.js'
+import { seedsV2 } from './event_causal_read.js'
 import { pendingLoops } from '../parts/loops/index.js'
-import { getFlag } from '../kernel.js'
+import { getFlag, setFlag } from '../kernel.js'
 
 /**
  * 收集候选。
@@ -31,18 +32,51 @@ export function collectCandidates(db, aid, opt = {}) {
   const query = String(opt.query || '').trim()
   const limit = Math.max(1, Math.min(20, Number(opt.limit) || 3))
 
-  // 1) 事件：撞抓手（只收「待联想」，recallEvents 自己管）
+  // 1) 事件：撞抓手。2026-12-08（W3-1）种子切活库：on 走 seedsV2（events_v2），shadow 两边都算只记账，
+  //    off 走旧路（recallEvents → 冻结的 hot_events）。want 在新路上降权到 0（件不拿旧想头）。
   if (query) {
-    try {
-      const r = recallEventsSafe(db, aid, query, { limit })
-      for (const it of r.items || []) {
-        out.push({
-          source: 'event', id: it.id, text: it.title, detail: it.story,
-          score: Number(it.score) || 0, confidence: 0.8,
-          meta: { want: it.want, weight: it.weight, status: it.status },
-        })
+    const v2 = String(getFlag(db, 'read.port.v2') || 'off')
+    if (v2 === 'off') {
+      try {
+        const r = recallEventsSafe(db, aid, query, { limit })
+        for (const it of r.items || []) {
+          out.push({
+            source: 'event', id: it.id, text: it.title, detail: it.story,
+            score: Number(it.score) || 0, confidence: 0.8,
+            meta: { want: it.want, weight: it.weight, status: it.status },
+          })
+        }
+      } catch { /* 事件库没有也不影响别的路 */ }
+    } else {
+      let seeds = []
+      try { seeds = seedsV2(db, aid, query, { limit }) } catch { seeds = [] }
+      if (v2 === 'on') {
+        for (const s of seeds) {
+          out.push({
+            source: 'event', id: s.id, text: s.title, detail: '',
+            score: Number(s.score) || 0, confidence: 0.8,
+            meta: { want: 0, weight: 0.5, status: null, v2: true },
+          })
+        }
+      } else {
+        // shadow：新路只记账，注入仍走旧路
+        try {
+          const old = recallEventsSafe(db, aid, query, { limit })
+          setFlag(db, 'read.port.v2.shadow', JSON.stringify({
+            at: new Date().toISOString(),
+            v2: seeds.map((s) => s.id).slice(0, 5),
+            old: (old.items || []).map((i) => i.id).slice(0, 5),
+          }))
+          for (const it of old.items || []) {
+            out.push({
+              source: 'event', id: it.id, text: it.title, detail: it.story,
+              score: Number(it.score) || 0, confidence: 0.8,
+              meta: { want: it.want, weight: it.weight, status: it.status },
+            })
+          }
+        } catch { /* shadow 记账失败不影响注入 */ }
       }
-    } catch { /* 事件库没有也不影响别的路 */ }
+    }
   }
 
   // 2) 记忆：不在这里重跑检索，由调用方传进来

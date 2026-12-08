@@ -14,9 +14,10 @@ import { event } from '../kernel.js'
 
 const HOUR_MS = 3600000
 
-/** 最近还会被注入的那些自己的事的 id（self / life、活着、没作废）。 */
-export function recentSelfIds(db, aid, limit = 40) {
-  const n = Math.max(1, Math.min(200, Number(limit) || 40))
+/** 最近还会被注入的那些自己的事的 id（self / life、活着、没作废）。
+ * 2026-12-07（W1-4）：默认窗口从 40 提到 200——一条 pattern 排在最新第 76 条，40 的窗口永远漏掉它。 */
+export function recentSelfIds(db, aid, limit = 200) {
+  const n = Math.max(1, Math.min(200, Number(limit) || 200))
   try {
     return db.prepare(`SELECT id FROM memory_items
       WHERE agent_id=? AND status='active' AND invalid_at IS NULL AND source IN ('self','life')

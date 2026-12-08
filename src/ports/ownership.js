@@ -17,7 +17,7 @@ export const WRITES = Object.freeze({
   expression: [],
   who: [],
   memory: ['memory_items', 'memory_fts', 'alerts', 'conflicts', 'memory_provenance'],
-  timeline: ['memory_timeline', 'memory_items', 'flags'],
+  timeline: ['memory_timeline', 'memory_items', 'flags', 'forgotten_turn'],
   // 记忆汇流：只读复用上面各域，自己只写「现场留底 + 这次想起」这四张。
   confluence: ['state_scene', 'scene_archive', 'confluence_log', 'revisit'],
   layers: ['fragments', 'raw_fts', 'episodes', 'diaries', 'diary_pending', 'fact_fts', 'retrieval_log', 'consolidation_log', 'reflect_cursor', 'affair_rows'],
@@ -26,7 +26,8 @@ export const WRITES = Object.freeze({
   rope: ['axis_rope', 'axis_evidence'],
   selfmod: ['metric_samples', 'persona', 'proposals', 'rule_artifacts', 'rule_versions', 'agent_bindings', 'change_journal', 'inbox_items'],
   motive: ['intent', 'intent_edge', 'plan'],
-  cut: ['events_v2', 'event_members'],
+  // 2026-12-08（W2#2/#3）：切事同时写状态表与轮桥
+  cut: ['events_v2', 'event_members', 'event_state', 'turn_bridge'],
   frame: ['frame_shadow', 'frame_edges'],
   v4: ['affect_v4_shadow', 'affair_rows', 'chain_runs', 'chain_steps'],
   causal: ['event_edges'],
@@ -72,8 +73,10 @@ export const WRITES = Object.freeze({
   // 搬库 / 编排：ops 清库和导入、host 导入导出和接线。它们可以写别的域的表，
   // 但只许在本名单里——不是「想写哪张写哪张」。真正的进一步拆分要等把导入/导出/清库
   // 的代码抽成独立文件，那之前先按整域例外登记。
-  ops: ['memory_items', 'memory_timeline', 'proactive', 'chat_turns', 'fact_fts', 'open_loops', 'raw_fts', 'rule_artifacts', 'condition_state', 'fact_archive', 'memory_links'],
-  host: ['memory_timeline', 'proactive', 'chat_turns', 'diaries', 'metric_samples', 'proposals', 'relations', 'rule_versions', 'browse_items', 'hot_events', 'open_loops'],
+  ops: ['memory_items', 'memory_timeline', 'proactive', 'chat_turns', 'fact_fts', 'open_loops', 'raw_fts', 'rule_artifacts', 'condition_state', 'fact_archive', 'memory_links', 'forgotten_turn'],
+  host: ['memory_timeline', 'proactive', 'chat_turns', 'diaries', 'metric_samples', 'proposals', 'relations', 'rule_versions', 'browse_items', 'hot_events', 'open_loops',
+    // 2026-12-08（W0#9）：夜间/切事账本
+    'pipeline_runs'],
 })
 
 export const SHARED = Object.freeze([
@@ -93,6 +96,12 @@ export const OWNERSHIP = {
       'state_scene', 'scene_archive', 'confluence_log', 'revisit',
       'fragments', 'memory_items', 'memory_provenance', 'fact_archive', 'memory_timeline',
       'events', 'rel_event', 'open_loops', 'affect_user_read',
+      // 2026-12-07（W1-6）：忘口出口要读只追加账，也要从冷热件反推 turn_ids（只读）
+      'forgotten_turn', 'hot_events', 'cold_events',
+      // 2026-12-07（W1-deep）：ev2 件经 event_members 追 fragment.turn_id（只读）
+      'event_members',
+      // 2026-12-08（竖审 W3V2-02）：轮桥是「件→轮」的权威，忘口按时先读它（只读）
+      'turn_bridge',
     ],
   },
   memory: {
@@ -216,7 +225,8 @@ export const OWNERSHIP = {
   search: {
     // 检索工具：模型主动再查一次。向量默认停，开关在 vector_switch。不写库。
     files: ['modules/recall_tool.js', 'modules/vector_switch.js'],
-    tables: ['memory_items', 'fragments', 'memory_provenance', 'flags'],
+    // 2026-12-08（W3-2）：件层 + recent 层要读 events_v2 / event_members（只读）
+    tables: ['memory_items', 'fragments', 'memory_provenance', 'flags', 'events_v2', 'event_members'],
   },
   lastline: {
     // 上一句：把对方和自己刚说的压成短话。只追加 events，不改原话。
@@ -351,7 +361,9 @@ export const OWNERSHIP = {
     // 判边：旧底图（冷热库上的边）+ 新库上的候选和判边。只加边，不合并事件。
     // 2026-12-07：event_causal_link = 因果库写（件间 level 0 + 件内 level −1），event_causal_read = 读（种子 / 走边 / 一句线 / trace）。
     files: ['modules/event_causal.js', 'modules/event_causal_v2.js', 'modules/event_candidate_v2.js', 'modules/event_causal_link.js', 'modules/event_causal_read.js'],
-    tables: ['event_edges', 'events', 'hot_events', 'cold_events', 'events_v2', 'event_members', 'fragments', 'flags'],
+    tables: ['event_edges', 'events', 'hot_events', 'cold_events', 'events_v2', 'event_members', 'fragments', 'flags',
+      // 2026-12-08（竖审 W3V2-02）：种子读 event_state 的状态（只读）
+      'event_state'],
   },
   v4: {
     // 判断层：三递质的公式、这一轮的判断、链的账、现在的读口。旧的情绪动力（parts/affect）不在这里。
@@ -359,7 +371,9 @@ export const OWNERSHIP = {
       'modules/affect_v4_shadow.js', 'modules/affect_chain.js', 'modules/affect_live.js',
       'algo/affect_v4.js', 'algo/sphere.js', 'algo/lexicon_v4.js', 'algo/grid_pick.js',
     ],
-    tables: ['affect_v4_shadow', 'affair_rows', 'chain_runs', 'chain_steps', 'events', 'flags', 'chat_turns', 'affect_v3'],
+    tables: ['affect_v4_shadow', 'affair_rows', 'chain_runs', 'chain_steps', 'events', 'flags', 'chat_turns', 'affect_v3',
+      // 2026-12-08：新事行要指回当天的件（只读 events_v2）
+      'events_v2'],
   },
   frame: {
     // 帧是一件：旧的四道工序（frame.js 及 store/line/chain/compute）和后来的找核写读（frame_shadow / frame_read / chain.js）。
@@ -372,7 +386,9 @@ export const OWNERSHIP = {
   cut: {
     // 现行切事：v4 判缝出件，v2 写入 events_v2。不写冻结的冷热库。
     files: ['modules/event_cut_v4.js', 'modules/event_split_v2.js'],
-    tables: ['events_v2', 'event_members', 'fragments', 'affect_v4_shadow'],
+    tables: ['events_v2', 'event_members', 'fragments', 'affect_v4_shadow',
+      // 2026-12-08（W2#2/#3）：切事同时写状态表与轮桥
+      'event_state', 'turn_bridge'],
   },
   motive: {
     // 动机库：计划稿在 plan，落下去的句子在 intent，父子在 intent_edge。向量表 intent_vec 由 intent_vec.js 自己建。
@@ -399,7 +415,7 @@ export const OWNERSHIP = {
       'chat_turns', 'bindings', 'flags', 'metric_snapshots', 'metric_samples', 'condition_state',
       // purge / zip 级联（命令式清理，不算业务耦合）
       'memory_items', 'memory_links', 'memory_fts', 'conflicts', 'persona', 'preferences', 'taboos',
-      'open_loops',
+      'open_loops', 'forgotten_turn',
       'relations', 'affect_state', 'affect_episodes', 'affect_samples', 'affect_user_read', 'affect_feel', 'drive_state',
       'action_ports', 'action_log', 'proposals', 'changes', 'inbox_items', 'alerts', 'algo_bindings',
       'agent_params', 'agent_bindings', 'rule_artifacts', 'proactive',
@@ -419,6 +435,10 @@ export const OWNERSHIP = {
     // modules/episode_fields.js：纪要的窄写口（戳心度），日记只调它，episodes 仍只有归档一个写手
     files: ['modules/archive.js', 'modules/tiers.js', 'modules/temps.js', 'modules/buffer.js', 'modules/retrieve.js', 'modules/pack.js', 'modules/retrieval_log.js', 'modules/nightly.js', 'modules/vault.js', 'modules/consolidate.js', 'modules/diary.js', 'modules/episode_fields.js'],
     tables: ['fragments', 'raw_fts', 'episodes', 'affair_rows', 'diaries', 'diary_pending', 'fact_archive', 'fact_fts', 'retrieval_log', 'consolidation_log', 'memory_items', 'memory_fts', 'affect_state', 'flags', 'chat_turns',
+      // 2026-12-07（W2-4）：日记素材读 events_v2 件（只读）
+      'events_v2',
+      // 2026-12-08（J3）：日记注入按件的成员轮判忘口（只读 event_members / forgotten_turn）
+      'event_members', 'forgotten_turn',
       // 累计重要性 → 反思的游标（consolidate.js 读写）
       'reflect_cursor',
       // 只读：写日记时快照状态、仓库统计体量、注入用量
@@ -451,7 +471,9 @@ export const OWNERSHIP = {
     // G1 时效索引：写 memory_timeline；生效 / 正文 / 可见性按字段分写给 memory_items（check-timeline 守门）。
     // flags 记门开关；其余只读：正文从 memory_items / fact_archive 取，说话时间从 fragments / episodes 认。
     files: ['modules/timeline.js', 'modules/timeparse.js', 'modules/asof.js'],
-    tables: ['memory_timeline', 'memory_items', 'fact_archive', 'fragments', 'episodes', 'conflicts', 'flags'],
+    tables: ['memory_timeline', 'memory_items', 'fact_archive', 'fragments', 'episodes', 'conflicts', 'flags',
+      // 2026-12-07（W1-6）：HIDE / UNHIDE 往只追加账里写一行
+      'forgotten_turn'],
   },
   sangguan: {
     // 三观引擎：L0 只增账本 + 可重建投影 + 判定缓存；claim_purge 只在整 agent 清除的事务里存在
@@ -484,6 +506,8 @@ export const OWNERSHIP = {
       'changes', 'rule_versions', 'metric_samples', 'conflicts', 'proposals',
       'events', 'agents', 'flags', 'bindings', 'chat_turns', 'proactive', 'proactive_stats', 'proactive_decisions',
       'hot_events', 'surface_queue',
+      // 2026-12-08（W0#9）：夜间/切事每一步的账本
+      'pipeline_runs',
       'affect_episodes', 'memory_items', 'memory_fts', 'sqlite_master',
       // 全量导出 / 导入清单
       'fact_archive', 'fact_fts', 'fragments', 'episodes', 'diaries', 'memory_timeline',

@@ -45,6 +45,13 @@ check('日记标了 late=1', db.prepare('SELECT COUNT(*) n FROM diaries WHERE ag
 check('没有跑整夜（consolidation_log 一行都没有）',
   db.prepare('SELECT COUNT(*) n FROM consolidation_log WHERE agent_id=?').get(aid).n === 0)
 
+// 2026-12-07（W2-4b）：没有 chat / summarize 时回落 v1 规则稿——无模型机器上补 21 天不能是 0 篇
+const d4 = dayOf(5)
+ins.run('raw_' + d4 + '_u', aid, 's_' + d4, null, 1, 'user', '第五天说的话', null, null, d4 + 'T10:00:00.000Z', d4)
+ins.run('raw_' + d4 + '_a', aid, 's_' + d4, null, 2, 'assistant', '第五天我回的话', null, null, d4 + 'T10:01:00.000Z', d4)
+const noModel = await catchUpDiaryDays(db, aid, { days: [d4], limit: 1 })
+check('无模型也写得出一篇（规则稿）', noModel.length === 1 && noModel[0].built === d4, noModel)
+
 try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* windows 锁 */ }
 console.log(`通过 ${pass} / ${pass + fail}`)
 process.exit(fail ? 1 : 0)

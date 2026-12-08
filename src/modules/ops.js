@@ -159,13 +159,16 @@ export function purgeExpired(db) {
       scenes.archive += r.archive; scenes.light += r.light; scenes.heavy += r.heavy
     }
   } catch { /* 老库没有汇流表 */ }
+  // 2026-12-07（W1-deep5）：只追加账也可能留孤儿——agent 已经删了，它的忘账再也读不到。
+  // 只清「agent 不存在」的行，不动活着的 agent 的账。
+  try { db.prepare('DELETE FROM forgotten_turn WHERE agent_id NOT IN (SELECT id FROM agents)').run() } catch { /* 表还没建 */ }
   return { agents, memories, idem, staleProactive, scenes }
 }
 
 // ---------------- export / import ----------------
 const TABLES = ['agents', 'memory_items', 'memory_links', 'conflicts', 'persona', 'relations',
   'affect_state', 'affect_episodes', 'condition_state', 'drive_state', 'proposals', 'changes',
-  'inbox_items', 'events', 'metric_snapshots', 'traces', 'tokens', 'budgets', 'action_ports', 'alerts', 'persona_views', 'thoughts', 'open_loops']
+  'inbox_items', 'events', 'metric_snapshots', 'traces', 'tokens', 'budgets', 'action_ports', 'alerts', 'persona_views', 'thoughts', 'open_loops', 'forgotten_turn']
 
 export function exportZip(db, aid) {
   agent(db, aid)

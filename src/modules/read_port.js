@@ -8,6 +8,10 @@
  * 各路小配额。现在就是一个口、一条。
  */
 import { collectCandidates, pickOne } from './candidate_pool.js'
+import { forgottenTurnIds, turnRefsOfCandidate } from './visibility.js'
+import { planInjection } from './planner.js'
+import { recordSurfaced } from './surfacing.js'
+import { getFlag, setFlag } from '../kernel.js'
 
 export function unifiedReadOn(db, aid) {
   // 用 flags 一行切，跟 memory.episode.write 同一套：删掉即回旧路。
@@ -25,11 +29,48 @@ const TAG = { event: '想起', loop: '还挂着', memory: '记忆', pulse: '念�
 export function pickReadLine(db, aid, { query = '', memories = [] } = {}) {
   try {
     const cands = collectCandidates(db, aid, { query, memories, limit: 3 })
-    const one = pickOne(cands)
+    // 2026-12-07（W1-6b）：被忘的那一轮不许靠联想再被带出来。
+    const forgotten = forgottenTurnIds(db, aid)
+    const kept = cands.filter((c) => {
+      for (const t of turnRefsOfCandidate(db, aid, c)) if (forgotten.has(t)) return false
+      return true
+    })
+    const one = pickOne(kept)
     if (!one) return null
+    // 2026-12-08（W3-3）：planner 先跑影子——只记账（预算/去哪条），不改注入。
+    try {
+      if (String(getFlag(db, 'inject.planner') || 'off') === 'shadow') {
+        const plan = planInjection(kept)
+        const total = Object.values(plan.tokens).reduce((a, b) => a + Number(b || 0), 0)
+        setFlag(db, 'inject.planner.shadow', JSON.stringify({
+          at: new Date().toISOString(),
+          kept: plan.kept.length, dropped: plan.dropped.length,
+          bySource: plan.bySource, tokens: plan.tokens, total,
+          picked: one.source,
+        }))
+      }
+    } catch { /* 记账失败不影响挑条 */ }
     const text = String(one.text || '').replace(/\s+/g, ' ').trim().slice(0, 60)
     if (!text) return null
-    return { source: one.source, id: one.id, text, line: `〔${TAG[one.source] || '想起'}〕${text}` }
+    // 2026-12-08（竖审 W3V2-03）：记账只在统一口做一次——pick 与 inject 的字数天然一致；
+    // surfaced_items 用真写口 recordSurfaced（markSurfaced 只动 hot_events，对 ev2_ 是空转）。
+    try {
+      const line = '〔' + (TAG[one.source] || '想起') + '〕' + text
+      const at = new Date().toISOString()
+      db.prepare('INSERT INTO events(id, agent_id, type, payload, created_at) VALUES(?,?,?,?,?)').run(
+        'evt_' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+        aid, 'read.port.pick', JSON.stringify({ source: one.source, id: one.id, chars: line.length }), at)
+      db.prepare('INSERT INTO events(id, agent_id, type, payload, created_at) VALUES(?,?,?,?,?)').run(
+        'evt_' + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+        aid, 'event.inject', JSON.stringify({ id: one.id, chars: line.length, budget: 0, cut: false, channel: 'read_port' }), at)
+      try { recordSurfaced(db, aid, [{ id: one.id, text: line, via: 'cue', ref_kind: String(one.id).split('_')[0] }]) } catch { /* surfaced 失败不影响挑条 */ }
+    } catch { /* 记账失败不影响挑条 */ }
+    return {
+      source: one.source, id: one.id, text, line: `〔${TAG[one.source] || '想起'}〕${text}`,
+      // 2026-12-07（W1-1）：网页壳要靠这些字段渲染与记账；以前只给 line，features.js 读 id/title/story 全是 undefined。
+      title: text, story: String(one.detail || ''), score: Number(one.score) || 0,
+      want: one.meta && one.meta.want, weight: one.meta && one.meta.weight, status: one.meta && one.meta.status,
+    }
   } catch {
     return null
   }

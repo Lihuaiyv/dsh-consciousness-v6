@@ -20,17 +20,31 @@
 export function forgottenMemoryIds(db, aid) {
   const out = new Set()
   if (!aid) return out
+  const gateHidden = new Set()
   try {
+    // 2026-12-07（W1-6）：认 UNHIDE——按每个 memory 的最后一条 op 算；以前只要出现过 HIDE 就永远算已忘。
+    // 也只认 actor='user'（NULL 当老账兼容）：门禁拒收不算用户要忘。
     const rows = db.prepare(
-      "SELECT memory_id FROM memory_timeline WHERE agent_id=? AND op IN ('HIDE','DELETE')"
+      "SELECT memory_id, op, actor FROM memory_timeline WHERE agent_id=? AND op IN ('HIDE','DELETE','UNHIDE','REACTIVATE') ORDER BY seq"
     ).all(aid)
-    for (const r of rows) if (r.memory_id) out.add(String(r.memory_id))
+    const last = new Map()
+    for (const r of rows) if (r.memory_id) last.set(String(r.memory_id), { op: String(r.op), actor: r.actor == null ? null : String(r.actor) })
+    for (const [id, v] of last) {
+      if (v.op === 'HIDE' || v.op === 'DELETE') {
+        if (v.actor && v.actor !== 'user') { gateHidden.add(id); continue }
+        out.add(id)
+        continue
+      }
+      // 2026-12-07（W1-deep3）：非 user 的 UNHIDE / REACTIVATE 不算撤销（写侧只认 user，读侧原来不认 actor，两套口径）。
+      if (v.actor && v.actor !== 'user') continue
+    }
   } catch { /* 老库没有时效索引 */ }
   try {
     const rows = db.prepare(
       "SELECT id FROM memory_items WHERE agent_id=? AND (status IN ('soft_deleted','deleted') OR deleted_at IS NOT NULL)"
     ).all(aid)
-    for (const r of rows) if (r.id) out.add(String(r.id))
+    // 门禁拒收（actor≠user 的 HIDE）不算用户要忘，别从状态位把它捞回来。
+    for (const r of rows) if (r.id && !gateHidden.has(String(r.id))) out.add(String(r.id))
   } catch { /* 老库没有 deleted_at */ }
   return out
 }
@@ -114,10 +128,21 @@ export function forgottenWindows(db, aid, { slackHours = 12, from = null, to = n
   return out
 }
 
-/** 这些记忆指向的原话轮次（整轮算被忘）。 */
-export function forgottenTurnIds(db, aid) {
-  const ids = [...forgottenMemoryIds(db, aid)]
+/** 只追加账里还生效的轮次（W1-6）。 */
+export function forgottenTurnIdsFromTable(db, aid) {
   const out = new Set()
+  try {
+    for (const r of db.prepare(
+      'SELECT DISTINCT turn_id FROM forgotten_turn WHERE agent_id=? AND undone_at IS NULL'
+    ).all(aid)) if (r.turn_id) out.add(String(r.turn_id))
+  } catch { /* 老库还没有这张表 */ }
+  return out
+}
+
+/** 这些记忆指向的原话轮次（整轮算被忘）。合并：只追加账 + 旧反推。 */
+export function forgottenTurnIds(db, aid) {
+  const out = forgottenTurnIdsFromTable(db, aid)
+  const ids = [...forgottenMemoryIds(db, aid)]
   if (!ids.length) return out
   const CHUNK = 200
   for (let i = 0; i < ids.length; i += CHUNK) {
@@ -139,6 +164,93 @@ export function forgottenTurnIds(db, aid) {
     } catch { /* ignore */ }
   }
   return out
+}
+
+/** W1-6b：一个候选（事件 / 记忆）能指回哪些轮次；取不到就空集。 */
+export function turnRefsOfCandidate(db, aid, cand) {
+  const out = new Set()
+  if (!cand || !cand.id) return out
+  try {
+    if (cand.source === 'event' || String(cand.id || '').startsWith('ev2_')) {
+      if (String(cand.id || '').startsWith('ev2_')) {
+        // 2026-12-08（竖审 W3V2-02）：轮桥是权威（一轮跨两件也都在）；取不到再退回成员反推。
+        try {
+          for (const r of db.prepare('SELECT turn_id t FROM turn_bridge WHERE event_id=?').all(String(cand.id))) if (r.t) out.add(String(r.t))
+        } catch { /* 老库没有轮桥 */ }
+        for (const r of db.prepare(`SELECT f.turn_id t FROM event_members m JOIN fragments f ON f.id=m.fragment_id
+          WHERE m.event_id=? AND f.turn_id IS NOT NULL`).all(String(cand.id))) if (r.t) out.add(String(r.t))
+      }
+      const row = cand.source === 'event' ? db.prepare('SELECT source_cold_ids FROM hot_events WHERE id=?').get(String(cand.id)) : null
+      let coldIds = []
+      try { coldIds = JSON.parse((row && row.source_cold_ids) || '[]') } catch { coldIds = [] }
+      for (const cid of coldIds) {
+        const c = db.prepare('SELECT turn_ids FROM cold_events WHERE id=?').get(String(cid))
+        let ts = []
+        try { ts = JSON.parse((c && c.turn_ids) || '[]') } catch { ts = [] }
+        for (const t of ts) if (t) out.add(String(t))
+      }
+    } else {
+      const m = db.prepare('SELECT source_turn_id FROM memory_items WHERE id=?').get(String(cand.id))
+      if (m && m.source_turn_id) out.add(String(m.source_turn_id))
+    }
+  } catch { /* 老库没有这些表 */ }
+  return out
+}
+
+/**
+ * 2026-12-07（W1-deep）：按 id 前缀分三层查（mem_ / raw_ / far_），返回该丢的 id 集合。
+ * 以前 retrieve / recall_tool 各写一份只查 memory_items 的过滤，raw（T4）和 fact 存根（far_）都漏。
+ */
+export function forgottenItemIds(db, aid, items) {
+  const forget = forgottenTurnIds(db, aid)
+  const drop = new Set()
+  if (!forget.size || !Array.isArray(items) || !items.length) return drop
+  const by = { mem: [], raw: [], far: [], ev2: [] }
+  for (const it of items) {
+    const id = String((it && it.id) || '')
+    if (!id) continue
+    if (id.startsWith('raw_') || id.startsWith('turn_')) by.raw.push(id)
+    else if (id.startsWith('far_')) by.far.push(id)
+    else if (id.startsWith('ev2_')) by.ev2.push(id)
+    else if (id.startsWith('mem_')) by.mem.push(id)
+  }
+  const chunks = (arr, fn) => {
+    for (let i = 0; i < arr.length; i += 200) {
+      const part = arr.slice(i, i + 200)
+      fn(part, part.map(() => '?').join(','))
+    }
+  }
+  chunks(by.mem, (part, ph) => {
+    try {
+      for (const r of db.prepare(`SELECT id, source_turn_id FROM memory_items WHERE agent_id=? AND id IN (${ph})`).all(aid, ...part)) {
+        if (r.source_turn_id && forget.has(String(r.source_turn_id))) drop.add(String(r.id))
+      }
+    } catch { /* 老库没有这列 */ }
+  })
+  chunks(by.raw, (part, ph) => {
+    try {
+      for (const r of db.prepare(`SELECT id, turn_id FROM fragments WHERE agent_id=? AND id IN (${ph})`).all(aid, ...part)) {
+        if (r.turn_id && forget.has(String(r.turn_id))) drop.add(String(r.id))
+      }
+    } catch { /* 老库没有 fragments */ }
+  })
+  // 2026-12-08（横竖审）：件也要被忘口管——件里任一成员轮被忘，整件从候选里丢。
+  chunks(by.ev2, (part, ph) => {
+    try {
+      for (const r of db.prepare(`SELECT DISTINCT m.event_id eid, f.turn_id t FROM event_members m
+        JOIN fragments f ON f.id=m.fragment_id WHERE m.agent_id=? AND m.event_id IN (${ph})`).all(aid, ...part)) {
+        if (r.t && forget.has(String(r.t))) drop.add(String(r.eid))
+      }
+    } catch { /* 老库没有件表 */ }
+  })
+  chunks(by.far, (part, ph) => {
+    try {
+      for (const r of db.prepare(`SELECT id, source_turn_id FROM fact_archive WHERE agent_id=? AND id IN (${ph})`).all(aid, ...part)) {
+        if (r.source_turn_id && forget.has(String(r.source_turn_id))) drop.add(String(r.id))
+      }
+    } catch { /* 老库没有存根 */ }
+  })
+  return drop
 }
 
 /** 一轮是不是被忘了。给单点调用用；批量别用它（每次都会重算集合）。 */

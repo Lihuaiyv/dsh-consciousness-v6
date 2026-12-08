@@ -745,9 +745,21 @@ function parseStored(raw, fallback) {
 }
 
 /** 读实例参数；无覆盖则回落目录默认值 */
+const warnedParams = new Set()
 export function getParam(db, aid, key) {
   const spec = PARAMS[key]
-  if (!spec) return undefined
+  if (!spec) {
+    // 2026-12-08（W0#12）：未登记的键只警告一次——写错键名会静默走默认，以前查不出来。
+    try {
+      const k = String(key)
+      if (!warnedParams.has(k)) {
+        warnedParams.add(k)
+        const row = db.prepare('SELECT value FROM agent_params WHERE agent_id=? AND key=?').get(aid, k)
+        if (row) console.warn('[param] 未登记的键被读取：' + k)
+      }
+    } catch { /* 读不到 agent_params 就只是没警告 */ }
+    return undefined
+  }
   try {
     const row = db.prepare('SELECT value FROM agent_params WHERE agent_id=? AND key=?').get(aid, key)
     if (row) return parseStored(row.value, spec[1])

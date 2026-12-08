@@ -478,7 +478,7 @@
     {
       "file": "test/w0-diary-catchup.test.mjs",
       "timeoutMs": 90000,
-      "expect": 4
+      "expect": 5
     },
     {
       "file": "test/w0-purge-hide.test.mjs",
@@ -489,6 +489,91 @@
       "file": "test/w0-fragments.test.mjs",
       "timeoutMs": 60000,
       "expect": 4
+    },
+    {
+      "file": "test/w1-read-exit.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 6
+    },
+    {
+      "file": "test/w1-query-clean.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 6
+    },
+    {
+      "file": "test/w1-selfnote-fresh.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 4
+    },
+    {
+      "file": "test/w1-confluence-web.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 2
+    },
+    {
+      "file": "test/w1-forget-v2.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 13
+    },
+    {
+      "file": "test/w1-read-forget.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 2
+    },
+    {
+      "file": "test/w1-retrieve-forget.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 2
+    },
+    {
+      "file": "test/w1-recall-forget.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 2
+    },
+    {
+      "file": "test/w1-ledger.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 3
+    },
+    {
+      "file": "test/w1-deep-forget.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 2
+    },
+    {
+      "file": "test/w2-event-id.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 7
+    },
+    {
+      "file": "test/w2-forget-cross.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 10
+    },
+    {
+      "file": "test/w3-seeds.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
+    },
+    {
+      "file": "test/w3-t2.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 3
+    },
+    {
+      "file": "test/w3-recall-event.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 4
+    },
+    {
+      "file": "test/w3-recent.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 3
+    },
+    {
+      "file": "test/w2-tables.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 6
     }
   ]
 }

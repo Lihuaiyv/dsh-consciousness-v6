@@ -28,10 +28,12 @@ export function recordSurfaced(db, aid, items, at = Date.now()) {
   const rows = (items || []).filter((x) => x && x.text)
   if (!rows.length) return 0
   const stamp = new Date(at).toISOString()
-  const ins = db.prepare('INSERT INTO surfaced_items(id,agent_id,memory_id,kind,text,at) VALUES(?,?,?,?,?,?)')
+  // 2026-12-07（W1-7）：ref_kind 记多态外键的种类；只记「真进块的」由调用方保证（recordSurfaced 只在进块后调）。
+  const ins = db.prepare('INSERT INTO surfaced_items(id,agent_id,memory_id,kind,text,ref_kind,at) VALUES(?,?,?,?,?,?,?)')
   for (const it of rows) {
+    const refKind = String(it.ref_kind || (it.id ? String(it.id).split('_')[0] : 'unknown'))
     ins.run('sf_' + Math.random().toString(16).slice(2, 12), aid, it.id || null,
-      String(it.via || 'related'), String(it.text).replace(/\s+/g, ' ').slice(0, 200), stamp)
+      String(it.via || 'related'), String(it.text).replace(/\s+/g, ' ').slice(0, 200), refKind, stamp)
   }
   return rows.length
 }

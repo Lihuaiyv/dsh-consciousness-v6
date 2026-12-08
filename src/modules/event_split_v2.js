@@ -17,6 +17,7 @@
 
 import crypto from 'node:crypto'
 import { localDayBounds } from '../db.js'
+import { forgottenTurnIds } from './visibility.js'
 
 export const V2_NOTE = '切事件 v2：写库已接 worker（flags.events.cut.v2.mode）；不写冷热库'
 
@@ -61,6 +62,9 @@ export function isNoise(text) {
  */
 export function loadRows(db, aid, day) {
   const { start, end } = localDayBounds(day)
+  // 2026-12-08（横竖审）：已忘的轮不再进切事——否则重切/回填会把「说好忘掉的话」重新包进件。
+  let forget = new Set()
+  try { forget = forgottenTurnIds(db, aid) } catch { /* 老库没有忘口 */ }
   // 2026-11-19 主人定：子代理会话照进碎片库（审计用），但不进切事。
   // 子代理会话的 id 是纯 uuid（8-4-4-4-12），主会话是 dsh:… / session-…；按会话来源挡，比按内容花样挡干净。
   // 2026-11-19 主人定：子代理会话照进碎片库（审计用），但进库时就明确标出来；切事读口按标记 + 会话来源挡。
@@ -74,6 +78,7 @@ export function loadRows(db, aid, day) {
     ORDER BY created_at`).all(aid, start, end)
   const clean = []
   for (const r of rows) {
+    if (r.turn_id && forget.has(String(r.turn_id))) continue
     const t = String(r.text || '').trim()
     if (isNoise(t)) continue
     clean.push({ ...r, text: t })
@@ -237,7 +242,7 @@ function cleanCues(list, src) {
  *   3. **成员是权威**：event_members 由这份 fragmentIds 填，turn_ids 只是副本。
  */
 export function writeEventsV2(db, aid, { day, events, cutRev = 1, mode = null, quality = 'model', now = null, replace = false } = {}) {
-  const out = { added: 0, skipped: 0, failed: 0, removed: 0, ids: [], errors: [] }
+  const out = { added: 0, skipped: 0, failed: 0, removed: 0, paired: 0, ids: [], errors: [] }
   const list = Array.isArray(events) ? events : []
   if (!list.length || !day) {
     if (!day) { out.failed++; out.errors.push('no-day') }
@@ -261,15 +266,18 @@ export function writeEventsV2(db, aid, { day, events, cutRev = 1, mode = null, q
 
   db.exec('BEGIN')
   try {
-    // 2026-11-19 主人定：重切 = 把那天旧件清掉重写（不是新旧叠加）。
-    // 只在整批验过之后才删，删的是这一天、这个 agent 的件；别的天一行不动。
+    // 2026-12-07（W2-2）：重切不删行——按「首末碎片」配对旧件：配上的沿用 id（下面 UPDATE），
+    // 配不上的封口（status='closed'）。旧件行与成员都不删，边不会因为重切悬空。
+    const oldPairs = new Map()
+    const pairedIds = new Set()
+    let oldAll = []
     if (replace) {
-      const oldIds = db.prepare('SELECT id FROM events_v2 WHERE agent_id=? AND day=?').all(aid, day).map((r) => r.id)
-      if (oldIds.length) {
-        const delM = db.prepare('DELETE FROM event_members WHERE event_id=?')
-        for (const id of oldIds) delM.run(id)
-        db.prepare('DELETE FROM events_v2 WHERE agent_id=? AND day=?').run(aid, day)
-        out.removed = oldIds.length
+      oldAll = db.prepare('SELECT id FROM events_v2 WHERE agent_id=? AND day=?').all(aid, day)
+      for (const o of oldAll) {
+        const mem = db.prepare(`SELECT f.id fid FROM event_members m JOIN fragments f ON f.id=m.fragment_id
+          WHERE m.event_id=? ORDER BY f.created_at, f.seq`).all(o.id)
+        if (!mem.length) continue
+        oldPairs.set(mem[0].fid + '\u0001' + mem[mem.length - 1].fid, o.id)
       }
     }
     for (const p of prepared) {
@@ -279,35 +287,87 @@ export function writeEventsV2(db, aid, { day, events, cutRev = 1, mode = null, q
       const turnIds = [...new Set(rows.map((r) => r.turn_id).filter(Boolean))]
       // 2026-11-19：件属于哪条会话线（一件不跨会话；首碎片的会话就是这件的会话）
       const sessionId = String(e.sessionId || rows[0].session_id || '') || null
-      const id = 'ev2_' + crypto.createHash('sha1')
-        .update([aid, day, fragIds[0], fragIds[fragIds.length - 1], title].join('\u0001'))
-        .digest('hex').slice(0, 16)
-      if (db.prepare('SELECT id FROM events_v2 WHERE id=?').get(id)) { out.skipped++; continue }
+      // 2026-12-07（W2-2）：id 不含 title——改标题、重切都沿用同一个身份。
+      const pairKey = rows[0].id + '\u0001' + rows[rows.length - 1].id
+      const oldId = replace ? oldPairs.get(pairKey) : null
+      if (oldId) { out.paired++; pairedIds.add(oldId) }
+      const id = oldId || ('ev2_' + crypto.createHash('sha1')
+        .update([aid, day, rows[0].id, rows[rows.length - 1].id].join('\u0001'))
+        .digest('hex').slice(0, 16))
+      if (!oldId && db.prepare('SELECT id FROM events_v2 WHERE id=?').get(id)) { out.skipped++; continue }
       const srcText = rows.map((r) => r.text).join('\n')
       const quotes = (Array.isArray(e.quotes) ? e.quotes : [])
         .map(String).filter((s) => s && srcText.includes(s)).slice(0, 6)
       const cues = cleanCues(e.cues, srcText)
+      // 2026-12-08（W2#3 cues 下限）：抓手少于 1 个时，从 title 切 2-gram 补最多 3 个——
+      // 没有抓手的件在检索里永远撞不上，等于白切。
+      if (!Array.isArray(cues) || cues.length < 1) {
+        const t2 = String(title || '').replace(/\s+/g, '')
+        for (let i = 0; i + 2 <= t2.length && cues.length < 3; i++) {
+          const g = t2.slice(i, i + 2)
+          if (!cues.includes(g)) cues.push(g)
+        }
+      }
       const extra = JSON.stringify({
         cause: e.cause ?? null, process: e.process ?? null, result: e.result ?? null,
         place: e.place ?? null, who: e.who ?? null, realm: e.realm ?? null,
         anchors: Array.isArray(e.anchors) ? e.anchors : [],
         joined: Number(e.joined || 1),
       })
-      db.prepare(`INSERT INTO events_v2(
+      if (oldId) {
+        // 沿用的旧件：只更新内容，不动身份与状态；成员按新切法重写（不删旧件行）。
+        // 2026-12-07（W2-2 修）：旧件沿用时要一并更新 status / boundary* / confidence / 首末时间 / turn_ids，
+        // 否则切事算出的「过去了」等状态会被旧值盖住（判官 W2-件身份 第 3 条）。
+        db.prepare(`UPDATE events_v2 SET title=?, summary=?, quotes=?, cues=?, quality=?, cut_rev=?, extra=?, created_at=?,
+          status=COALESCE(?, status), boundary=COALESCE(?, boundary), boundary_kind=COALESCE(?, boundary_kind),
+          boundary_conf=COALESCE(?, boundary_conf), confidence=COALESCE(?, confidence),
+          start_at=COALESCE(?, start_at), end_at=COALESCE(?, end_at), turn_ids=COALESCE(?, turn_ids),
+          feel_id=COALESCE(?, feel_id)
+          WHERE id=?`).run(title, summary, JSON.stringify(quotes), JSON.stringify(cues), quality, cutRev, extra, stamp,
+          e.status ?? null, e.boundary ?? null, e.boundary_kind ?? null, e.boundary_conf ?? null,
+          Number.isFinite(e.confidence) ? e.confidence : null, startAt, endAt, JSON.stringify(turnIds),
+          e.feelId ?? null, id)
+        db.prepare('DELETE FROM event_members WHERE event_id=?').run(id)
+      } else {
+        db.prepare(`INSERT INTO events_v2(
         id, agent_id, day, start_at, end_at, turn_ids, session_id, boundary, boundary_kind, boundary_conf,
-        title, summary, quotes, cues, status, mode, weight, quality, confidence, cut_rev, extra, created_at
-      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        title, summary, quotes, cues, status, mode, weight, quality, confidence, cut_rev, extra, created_at, feel_id
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         id, aid, day, startAt, endAt, JSON.stringify(turnIds), sessionId,
         e.boundary ?? null, e.boundary_kind ?? null, e.boundary_conf ?? null,
         title, summary, JSON.stringify(quotes), JSON.stringify(cues),
         e.status ?? null, mode ?? e.mode ?? null,
         Number.isFinite(e.weight) ? e.weight : 0.5, quality,
-        Number.isFinite(e.confidence) ? e.confidence : 0.5, cutRev, extra, stamp,
+        Number.isFinite(e.confidence) ? e.confidence : 0.5, cutRev, extra, stamp, e.feelId ?? null,
       )
+      }
       const im = db.prepare('INSERT INTO event_members(event_id, fragment_id, agent_id, day) VALUES(?,?,?,?)')
       for (const fid of fragIds) im.run(id, fid, aid, day)
+      // 2026-12-08（W2#2/#3）：状态表 + 轮桥跟着件一起写（读口按 event_state 挑，因果回指用 turn_bridge）
+      try {
+        db.prepare(`INSERT INTO event_state(event_id, agent_id, day, status, want, weight, heat, updated_at)
+          VALUES(?,?,?,?,?,?,?,?)
+          ON CONFLICT(event_id) DO UPDATE SET status=excluded.status, weight=excluded.weight, updated_at=excluded.updated_at`).run(
+          id, aid, day, e.status ?? null, 0, Number.isFinite(e.weight) ? e.weight : 0.5,
+          Number.isFinite(e.heat) ? e.heat : 0, stamp)
+      } catch { /* 老库没有状态表 */ }
+      try {
+        const tb = db.prepare(`INSERT INTO turn_bridge(turn_id, agent_id, event_id, at, why)
+          VALUES(?,?,?,?,?)
+          ON CONFLICT(turn_id, agent_id, event_id) DO UPDATE SET at=excluded.at`)
+        for (const t of turnIds) tb.run(String(t), aid, id, stamp, 'split')
+      } catch { /* 老库没有轮桥 */ }
       out.added++
       out.ids.push(id)
+    }
+    // 2026-12-07（W2-2 修）：配不上的旧件封口——保留行（不删），标 status='closed'（判官 W2-件身份 第 2 条）。
+    if (replace) {
+      for (const o of oldAll) {
+        if (pairedIds.has(o.id)) continue
+        try {
+          db.prepare("UPDATE events_v2 SET status='closed' WHERE id=? AND (status IS NULL OR status='')").run(o.id)
+        } catch { /* 封口失败不挡整批 */ }
+      }
     }
     db.exec('COMMIT')
   } catch (err) {
@@ -316,6 +376,13 @@ export function writeEventsV2(db, aid, { day, events, cutRev = 1, mode = null, q
     out.ids = []
     out.failed += 1
     out.errors.push(String((err && err.message) || err).slice(0, 120))
+  }
+  // 2026-12-07（W2-2 修）：配对机制整段失效时的可观测旁证（验收「id diff=0」不能只靠构造恒真）。
+  if (replace && out.paired === 0 && out.added > 0) {
+    try {
+      const oldN = db.prepare('SELECT COUNT(*) n FROM events_v2 WHERE agent_id=? AND day=?').get(aid, day).n
+      if (oldN >= out.added) out.warn = 'no-pairing'
+    } catch { /* ignore */ }
   }
   return out
 }

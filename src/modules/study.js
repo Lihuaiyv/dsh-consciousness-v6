@@ -48,8 +48,13 @@ export function turnDetail(db, aid, turnId) {
   if (!turn) return null
   let around = []
   try {
-    around = db.prepare(`SELECT id,role,text,created_at FROM fragments
-      WHERE agent_id=? AND session_id=? AND seq BETWEEN ? AND ? ORDER BY seq`).all(aid, turn.session_id, Number(turn.seq) - 2, Number(turn.seq) + 2)
+    // 2026-12-08（横审 J2）：邻域按时间 ±10 分钟取，不再按 seq（补缺行的 seq 在会话末尾）
+    const at = Date.parse(turn.created_at)
+    around = Number.isFinite(at)
+      ? db.prepare(`SELECT id,role,text,created_at FROM fragments
+        WHERE agent_id=? AND session_id=? AND created_at>=? AND created_at<=? ORDER BY created_at, seq`)
+        .all(aid, turn.session_id, new Date(at - 10 * 60000).toISOString(), new Date(at + 10 * 60000).toISOString())
+      : [turn]
   } catch { around = [turn] }
   return { turn, around }
 }

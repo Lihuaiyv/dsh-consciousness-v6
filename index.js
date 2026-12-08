@@ -33,6 +33,7 @@ import { markSurfaced, markMentioned, tickWant, randomDrift, archiveSunk } from 
 // 2026-11-22 停用：心跳不再建事件底图（见 heartbeatLight 里那行注释）
 import { writeChatTurns, writeChatTurnRow, writeEmptyReplyRow } from './src/modules/turn_write.js'
 import { unifiedReadOn, pickReadLine } from './src/modules/read_port.js'
+import { cleanQuery } from './src/modules/query_clean.js'
 import { seedRuleBindings } from './src/modules/artifacts.js'
 import { axisWords, mbtiPrompt } from './src/modules/traits.js'
 import { pulseDriveFromSignals } from './src/modules/drive.js'
@@ -123,6 +124,7 @@ import { retrieve, contextualQuery, deepRecall, wantsDeep } from './src/modules/
 import { recentSelfIds, shownCounts, markShown } from './src/modules/self_repeat.js'
 import { prefetchExpand, takeExpansion } from './src/modules/expand.js'
 import { prefetchEmbedding, takeEmbedding } from './src/modules/vector.js'
+import { vectorEnabled } from './src/modules/vector_switch.js'
 import { backfillEntities } from './src/modules/entities.js'
 import { packInjection, oneLine, estTokens } from './src/modules/pack.js'
 import { loopLineFor, loopPrefixOf, markLoopsFired, expireLoops } from './src/modules/loops.js'
@@ -1772,7 +1774,7 @@ function commitTurn(db, aid, sid, forcedTid = null) {
   const u = lastUser.get(sid)
   // 2026-12-07（W0-A）：一轮可能有多段正文（工具调用前后各一段），按段攒；aText 只做整轮文本。
   const aParts = pendingReplies.get(sid) || []
-  const aText = aParts.join('\n')
+  const aText = aParts.map((p) => (p && p.text != null ? p.text : String(p || ''))).join('\n')
   // 2026-11-22 审查确认：这里原来直接读 lastTurnId。但 commitTurn 是回话后 1.2 秒才跑，
   // 如果这 1.2 秒里用户又说了下一句，preStep 已经把 lastTurnId 换成新号——上一轮就被记成新号，
   // 两轮同号，后一轮的摘要被判「这轮做过了」跳过。改成由设置定时器那刻把号快照下来传进来。
@@ -1827,7 +1829,7 @@ function commitTurn(db, aid, sid, forcedTid = null) {
       // 2026-12-07（W0-A）：一轮每段正文都落碎片。第一段带「接自那句问话」的边和状态截面，后面几段只追加。
       for (let i = 0; i < aParts.length; i++) {
         appendTurn(db, aid, {
-          sessionId: sid, role: 'assistant', text: aParts[i], turnId: tid, at: now(),
+          sessionId: sid, role: 'assistant', text: (aParts[i] && aParts[i].text != null ? aParts[i].text : String(aParts[i] || '')), turnId: tid, at: now(),
           snapshot: i === 0 ? sceneSnap : null,
           antecedents: i === 0 && uf ? [uf] : null,
         })
@@ -2004,14 +2006,14 @@ export function recordEngagement(db, aid, text, gapMin, at = Date.now()) {
   } catch { return null }
 }
 
-function captureTurn(db, aid, session, event) {
+function captureTurn(db, aid, session, ev) {
   if (!event || !session || !session.id) return
   const sid = String(session.id)
   // 2026-11-19 主人定：子代理会话只写碎片库，插件的其他事一概不做（不联想、不关系、不抽取、不情绪）。
   // 判据是宿主 subagents 服务判过一次、记在 flags 里的会话账；没账就按 uuid 格式兜底。
   if (cachedSessionKind(db, sid) === 'sub') {
     try {
-      const turn = readEvent(event)
+      const turn = readEvent(ev)
       // 子代理的话原样进库（审计用），只标 sub；不套用户原话那套清洗
       const t = String(turn.text || '').trim()
       if (t && (turn.kind === 'user' || turn.kind === 'assistant')) {
@@ -2022,11 +2024,17 @@ function captureTurn(db, aid, session, event) {
   }
   lastSessions.set(aid, { sid: session.id, at: Date.now() })
   // 事件名和 data 形状归宿主适配层管（host/dsh.js），这里只认「是谁说的」。
-const turn = readEvent(event)
+const turn = readEvent(ev)
   // QQ 会话的身份：陌生人只留这段会话的流水账，不落原文、不进长期记忆。
   const qc = qqContextOf(sid)
   const stranger = !!(qc && !qc.isOwner && !qc.ownerUnset)
   if (turn.kind === 'user') {
+    // 2026-12-07（W1-deep2）：用户新一句进来先收掉上一轮——否则上一轮的段会被并进这一轮（串轮）。
+    if ((pendingReplies.get(sid) || []).length) {
+      const t0 = commitTimers.get(sid)
+      if (t0) clearTimeout(t0)
+      try { commitTurn(db, aid, sid, lastTurnId.get(sid) || null) } catch { /* 收尾失败不影响这一轮 */ }
+    }
     const t = cleanUserText(turn.text)
     if (t && isSteerLine(t)) return
     if (t) {
@@ -2071,7 +2079,8 @@ const turn = readEvent(event)
         if (unifiedReadOn(db, aid)) {
           const p = pickReadLine(db, aid, { query: t })
           if (p) {
-            lastEventHit.set(sid, { _unifiedLine: p.line })
+            // 2026-12-07（W1-1）：整条候选都留下——网页壳的渲染与记账要 id/title/story/score。
+            lastEventHit.set(sid, { ...p, _unifiedLine: p.line })
             try { event(db, aid, 'read.port.pick', { source: p.source, chars: p.line.length, via: 'web' }) } catch { /* 只记账 */ }
           } else lastEventHit.delete(sid)
         } else {
@@ -2117,12 +2126,22 @@ pushTurn(aid, { role: 'user', text: t, at: now(), sessionId: sid })
     if (usedIds.length) {
       if (heatMode === 'on') touch(db, usedIds)
       else if (heatMode === 'shadow') event(db, aid, 'memory.heat.shadow', { n: usedIds.length, ids: usedIds.slice(0, 20) })
+      // 2026-12-07（W1-deep4）：把「用上」回写到本轮最近的 S1 日志；used_n 原来全仓没有回写，恒 0。
+      try {
+        db.prepare(`UPDATE retrieval_log SET used_n=? WHERE id=(SELECT id FROM retrieval_log WHERE agent_id=? AND scene='S1' ORDER BY at DESC LIMIT 1)`)
+          .run(usedIds.length, aid)
+      } catch { /* 记账失败不影响对话 */ }
     }
   } catch { /* 观测失败不影响对话 */ }
   // 2026-12-07（W0-A）：一轮里可能有多段正文（工具调用前后各说一段），按段攒起来，别只留最后一段。
+  // 2026-12-07（W1-deep2）：按「段 + 时间」攒，不用纯文本去重——同轮两段都叫「好的」不该吞掉一段；
+  // 只挡宿主 500ms 内把同一段重放一次。
   {
     const prevParts = pendingReplies.get(sid) || []
-    if (!prevParts.includes(reply)) prevParts.push(reply)
+    const last = prevParts[prevParts.length - 1]
+    if (!(last && last.text === reply && Date.now() - Number(last.at || 0) < 500)) {
+      prevParts.push({ text: reply, at: Date.now() })
+    }
     pendingReplies.set(sid, prevParts)
   }
   // 固定这一轮的表达基准；commitTurn 延迟 1.2s，期间可能已经拼了下一轮。
@@ -2664,10 +2683,15 @@ function hostSpec() {
             try { rememberBlock(sid, promptText) } catch { /* 留底失败不影响提示词 */ }
             return withMotivationNudge(d, promptText, sid)
           }
-          const promptText = [base, eventLine, stateLine].filter(Boolean).join('\n\n')
+          // 2026-12-07（W1-5）：网页壳也交付汇流口令——以前只拼在 QQ 分支（M-23），网页说「回到 11-05」不生效。
+          const promptText = [base, backToSceneLine(d, sid), eventLine, stateLine].filter(Boolean).join('\n\n')
           try { rememberBlock(sid, promptText) } catch { /* 留底失败不影响提示词 */ }
           return withMotivationNudge(d, promptText, sid)
-        } catch { return '' }
+        } catch (e) {
+          // 2026-12-07（W1-1）：外层吞错以前整段系统提示为空且无账；现在记 inject.err。
+          try { event(d, id || activeAgentId(d) || '', 'inject.err', { section: 'systemPrompt', err: String((e && e.message) || e).slice(0, 200) }) } catch { /* 记账失败不影响注入 */ }
+          return ''
+        }
       },
     },
 
@@ -2722,8 +2746,8 @@ function hostSpec() {
           for (let i = msgs.length - 1; i >= 0; i--) {
             const t = cleanUserText(messageText(msgs[i]))
             if (!t) continue
-            if (!q) { q = t; continue }
-            if (msgs[i].role === 'user') { prevUser = t; break }
+            if (!q) { q = cleanQuery(t); continue }
+            if (msgs[i].role === 'user') { prevUser = cleanQuery(t); break }
           }
           // 「那个库」这类指代：单看这一句接不上，把上一句用户话拼进来再用
           const qRaw = q
@@ -2884,12 +2908,24 @@ function hostSpec() {
                 }
               } catch { /* 记账失败不影响注入 */ }
               recentRecall.set(aid, { at: Date.now(), q: q.slice(0, 40), text: packed.text })
-              // 浮现观测：记下这一轮注入了哪些（anchor / fresh / related），回复后再判用没用上。
-              try { recordSurfaced(d, aid, r.items || []) } catch { /* 观测失败不影响注入 */ }
+              // 浮现观测：只记真进块的——和上面 markShown 同一判据（packed.text 里找得到头 10 字）。
+              // 2026-12-07（W1-deep2）：原来喂 r.items 全集，被预算挤掉的也算「露过脸」，浮现率虚高。
+              const inBlock = (r.items || []).filter((x) => {
+                if (!x || !x.text) return false
+                const head = String(x.text).trim().replace(/\s+/g, ' ').slice(0, 10)
+                return !!head && String(packed.text || '').includes(head)
+              })
+              let surfacedN = 0
+              try { surfacedN = recordSurfaced(d, aid, inBlock) } catch { /* 观测失败不影响注入 */ }
+              // 2026-12-07（W1-7）：四个数分开记——相关命中 / 配额补位 / 进块 / 用上（用上这轮还不知道，留 0）。
+              const quotaVia = new Set(['anchor', 'fresh', 'self', 'pattern'])
+              const hitN = (r.items || []).filter((x) => !quotaVia.has(String(x.via))).length
+              const quotaN = (r.items || []).length - hitN
               logRetrieval(d, aid, {
                 scene: r.scene, query: q, why: r.why, counts: r.debug && r.debug.counts,
                 kept: r.debug && r.debug.kept, dropped: packed.dropped.map((x) => x.section),
                 items: (r.items || []).length, tokens: packed.tokens, ms: Date.now() - t0,
+                hit_n: hitN, quota_n: quotaN, injected_n: surfacedN, used_n: 0,
               })
               __probe('retrieve scene=' + r.scene + ' hits=' + (r.items || []).length
                 + ' tokens=' + packed.tokens + ' dropped=' + packed.dropped.length
@@ -2901,6 +2937,7 @@ function hostSpec() {
               logRetrieval(d, aid, {
                 scene: 'v2', query: q, why: ['老召回路径'],
                 items: (pack.items || []).length, tokens: Math.ceil(text.length / 2), ms: Date.now() - t0,
+                hit_n: (pack.items || []).length, quota_n: 0, injected_n: (pack.items || []).length, used_n: 0,
               })
               __probe('recall-q=' + q.slice(0, 24) + ' hits=' + (pack.items || []).length)
             }
@@ -3043,7 +3080,8 @@ function hostSpec() {
                 // 2026-11-22：存下最新一条用户话，给 preStep 兜底（那边拿不到消息列表）。
                 lastUserLine.set(sid, { t, at: Date.now() })
                 prefetchExpand(t)
-                try { prefetchEmbedding(t) } catch { /* 没有 embedding 能力时静默 */ }
+                // 2026-12-08（W3-4）：向量预取也要门到 vectorEnabled——开关关着时别再白烧网关队列。
+                try { if (vectorEnabled(db)) prefetchEmbedding(t) } catch { /* 没有 embedding 能力时静默 */ }
               }
             }
           } catch { /* 预取失败不影响事件处理 */ }

@@ -825,8 +825,11 @@ function ensureAffairRows(db) {
     step_why TEXT,
     kind TEXT,
     place TEXT,
-    open_json TEXT
+    open_json TEXT,
+    event_id TEXT
   )`).run()
+  // 2026-12-07（W2-5）：老库补 event_id 列（事行指回切出来的件）
+  try { db.prepare('ALTER TABLE affair_rows ADD COLUMN event_id TEXT').run() } catch { /* 已存在 */ }
   try { db.prepare('CREATE INDEX IF NOT EXISTS affair_rows_day ON affair_rows(agent_id, day)').run() } catch { /* 索引失败不影响 */ }
   affairRowsReady = true
   return true
@@ -1258,7 +1261,17 @@ export async function summarizeAffairs(db, aid, { conversationId = null, complet
       ensureAffairRows(db)
       const _d = new Date()
       const _day = _d.getFullYear() + '-' + String(_d.getMonth() + 1).padStart(2, '0') + '-' + String(_d.getDate()).padStart(2, '0')
-      db.prepare('INSERT INTO affair_rows (id, agent_id, conversation_id, day, at, text, motive, motive_why, step, step_why, kind, place, open_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      // 2026-12-08（横竖审）：新事行也要能指回当天的件（原来只有回填的老行有 event_id）。
+      let _eid = null
+      try {
+        const _conv = String(conversationId || '').replace(/^(dsh:|session-)/, '')
+        const _at = _d.toISOString()
+        const hit = db.prepare(`SELECT id FROM events_v2 WHERE agent_id=? AND day=?
+          AND replace(replace(COALESCE(session_id,''),'dsh:',''),'session-','')=? AND start_at<=? AND end_at>=? LIMIT 1`)
+          .get(aid ?? '', _day, _conv, _at, _at)
+        if (hit) _eid = String(hit.id)
+      } catch { /* 老库没有件表 */ }
+      db.prepare('INSERT INTO affair_rows (id, agent_id, conversation_id, day, at, text, motive, motive_why, step, step_why, kind, place, open_json, event_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
         .run('afr_' + Date.now().toString(36) + Math.random().toString(16).slice(2, 8),
           aid ?? null,
           conversationId ? String(conversationId) : null,
@@ -1266,7 +1279,7 @@ export async function summarizeAffairs(db, aid, { conversationId = null, complet
           _d.toISOString(),
           line,
           four.motive || '', four.motive_why || '', four.step || '', four.step_why || '',
-          '', '', '[]')
+          '', '', '[]', _eid)
     } catch { /* 历史追加失败不影响这一轮 */ }
     // 【摘要链·3/3】写 affairs：这一句「事」和四格落了库，下一轮判断层才读得到。
     chSeq = step(db, runId, chSeq, {

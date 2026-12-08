@@ -12,6 +12,8 @@
  *   quote.moment.shown  {moment_id}
  */
 
+import { forgottenTurnIds } from './visibility.js'
+
 const DAY = 86400000
 /** 原话的热度按这个时间常数衰减：四天没被碰就凉一半多一点。 */
 const TAU_DAYS = 4
@@ -113,10 +115,13 @@ export function quoteCandidate(db, aid, at = Date.now()) {
     const rows = db.prepare("SELECT id,payload,created_at FROM events WHERE agent_id=? AND type='quote.moment' AND created_at>=? ORDER BY created_at DESC LIMIT 60").all(aid, since)
     if (!rows.length) return null
     const idx = shownIndex(db, aid, since)
+    // 2026-12-07（W1-deep5）：被忘的那一轮不许靠引语回放再露出来。
+    const forget = forgottenTurnIds(db, aid)
     let best = null
     for (const r of rows) {
       const p = parse(r.payload)
       if (!p.user) continue
+      if (p.turn_id && forget.has(String(p.turn_id))) continue
       const lastAt = idx.last.get(r.id) || 0
       if (lastAt && at - lastAt < REPEAT_MS) continue
       const heat = heatOfQuote(r, idx.count.get(r.id) || 0, at)

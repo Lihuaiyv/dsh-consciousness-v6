@@ -42,6 +42,10 @@ export function blockOf(input) {
   }
   // 标签推断
   if (/^exp[:.]|experiment/i.test(s)) return BLOCK.exp
+  // 2026-12-08（W3-5，P-07）：向量调用按用途归块——这轮聊天要的向量归聊天；
+  // 动机/夜巡/切事要的批量向量归夜间整理。
+  if (/^embed:(vector|intent)/i.test(s)) return BLOCK.chat
+  if (/^embed:/i.test(s)) return BLOCK.night
   // 判边 causal: 和切事一样，是夜间整理，不能因为没写 block 就掉进聊天块
   if (/^split|^nightly|^batch|^diary|^causal[:.]|^整理|^切事|^批量/i.test(s)) return BLOCK.night
   // 找核链（2026-11-23）：写/读都是聊天块；连树属于夜间整理
@@ -74,6 +78,9 @@ export function blockLabel(input) {
 export function blockOfTask(label, lane) {
   const l = String(label || '')
   if (/^exp[:.]|^experiment/i.test(l)) return BLOCK.exp
+  // 2026-12-08（W3-5，P-07）：embed: 前缀按用途分块
+  if (/^embed:(vector|intent)/i.test(l)) return BLOCK.chat
+  if (/^embed:/i.test(l)) return BLOCK.night
   if (/^split|^nightly|^batch|^diary|^causal[:.]|^整理|^切事|^批量/i.test(l)) return BLOCK.night
   if (/^frame:(tree|night)/i.test(l)) return BLOCK.night
   if (/^frame:/i.test(l)) return BLOCK.chat

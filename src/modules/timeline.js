@@ -105,18 +105,58 @@ export function reviseMemory(db, aid, id, text, o = {}) {
   return r
 }
 
+/** 2026-12-07（W1-6）：把「用户说要忘的那一轮」记进只追加账。只认 actor='user'；门禁拒收不算。 */
+function noteForgottenTurn(db, aid, memoryId, at, actor, undoneAt = null) {
+  try {
+    // 2026-12-07（W1-deep3）：撤销只补 undone_at，**不覆盖 at**——原来 upsert 把 HIDE 时间也改了，
+    // 等于抹掉「什么时候藏过」的证据（判官 D 判-2）。
+    if (undoneAt) {
+      const r = db.prepare("UPDATE forgotten_turn SET undone_at=? WHERE memory_id=?").run(undoneAt, memoryId)
+      return Number(r.changes) ? 1 : 0
+    }
+    const m = db.prepare('SELECT source_turn_id, created_at FROM memory_items WHERE id=?').get(memoryId)
+    let turnId = m && m.source_turn_id ? String(m.source_turn_id) : ''
+    let approx = 0
+    if (!turnId) {
+      // 无链记忆占真库 16.7%，以前直接 return 0，静默漏记。按入库时间 ±12h 找最近一条碎片轮次近似记，
+      // 并标 approx=1（误封风险：同一会话 12h 内别的轮次也可能被一起藏）。
+      try {
+        const t = String((m && m.created_at) || at)
+        const from = new Date(Date.parse(t) - 12 * 3600e3).toISOString()
+        const to = new Date(Date.parse(t) + 12 * 3600e3).toISOString()
+        const row = db.prepare(`SELECT turn_id FROM fragments WHERE agent_id=? AND turn_id IS NOT NULL AND turn_id<>''
+          AND created_at BETWEEN ? AND ? ORDER BY ABS(julianday(created_at)-julianday(?)) LIMIT 1`).get(aid, from, to, t)
+        if (row && row.turn_id) { turnId = String(row.turn_id); approx = 1 }
+      } catch { /* 老库没有 fragments */ }
+    }
+    if (!turnId) return 0
+    db.prepare(`INSERT INTO forgotten_turn(memory_id,agent_id,turn_id,at,actor,undone_at,approx) VALUES(?,?,?,?,?,NULL,?)
+      ON CONFLICT(memory_id) DO UPDATE SET turn_id=excluded.turn_id, at=excluded.at, actor=excluded.actor, undone_at=NULL, approx=excluded.approx`)
+      .run(memoryId, aid, turnId, at, actor, approx)
+    return 1
+  } catch { return 0 }
+}
+
 /** 软删（用户 / 整理丢弃）。 */
 export function hideMemory(db, aid, id, o = {}) {
   const at = iso(o.at) || now()
+  const actor = o.actor || 'user'
   const r = db.prepare("UPDATE memory_items SET status='soft_deleted', deleted_at=? WHERE id=?").run(at, id)
-  if (Number(r.changes)) logEvent(db, aid, id, 'HIDE', { at, reason: o.reason || 'user', actor: o.actor || 'user' })
+  if (Number(r.changes)) {
+    logEvent(db, aid, id, 'HIDE', { at, reason: o.reason || 'user', actor })
+    if (actor === 'user') noteForgottenTurn(db, aid, id, at, actor)
+  }
   return r
 }
 
 export function unhideMemory(db, aid, id, o = {}) {
   const at = iso(o.at) || now()
+  const actor = o.actor || 'user'
   const r = db.prepare("UPDATE memory_items SET status='active', deleted_at=NULL WHERE id=?").run(id)
-  if (Number(r.changes)) logEvent(db, aid, id, 'UNHIDE', { at, reason: o.reason || 'user', actor: o.actor || 'user' })
+  if (Number(r.changes)) {
+    logEvent(db, aid, id, 'UNHIDE', { at, reason: o.reason || 'user', actor })
+    if (actor === 'user') noteForgottenTurn(db, aid, id, at, actor, at)
+  }
   return r
 }
 

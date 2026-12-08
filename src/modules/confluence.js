@@ -128,10 +128,14 @@ export function reconstructScene(db, aid, at, opt = {}) {
   if (anchor.turn_id && forgottenTurns.has(String(anchor.turn_id))) {
     return { ok: false, reason: 'forgotten-anchor', at: atIso }
   }
+  // 2026-12-08（横审 J2）：仍按 seq 取 ±K 轮（保住「窗口 ≤ 2K+1」的语义），但把
+  // 「与锚点相隔 > 6 小时」的行踢出窗口——补缺行的 seq 在会话末尾，按 seq 会端出隔天的话。
+  const anchorAt = Date.parse(anchor.created_at)
   const rawWindow = db.prepare(
     `SELECT id, turn_id, seq, role, text, created_at
        FROM fragments WHERE session_id=? AND seq BETWEEN ? AND ? ORDER BY seq`
   ).all(anchor.session_id, anchor.seq - K, anchor.seq + K)
+    .filter((r) => Number.isFinite(anchorAt) && Math.abs(Date.parse(r.created_at) - anchorAt) <= 6 * 3600e3)
     .filter((r) => keepRow(r) && !(r.turn_id && forgottenTurns.has(String(r.turn_id))))
   const window = rawWindow.map((r, i) => ({
     turn_id: r.turn_id || null,

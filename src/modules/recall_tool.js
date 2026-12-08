@@ -24,10 +24,11 @@ import {
 import { searchRaw, searchFactArchive, searchChatTurns } from './archive.js'
 import { canEmbed, embedText } from './vector.js'
 import { vectorEnabled } from './vector_switch.js'
+import { forgottenItemIds } from './visibility.js'
 
-export const LAYERS = ['memory', 'episode', 'diary', 'raw', 'fact']
-export const LAYER_LABEL = { memory: '记忆', episode: '纪要', diary: '日记', raw: '原文', fact: '存根' }
-export const DEFAULT_LAYERS = ['memory', 'raw']
+export const LAYERS = ['memory', 'episode', 'diary', 'raw', 'fact', 'event', 'recent']
+export const LAYER_LABEL = { memory: '记忆', episode: '纪要', diary: '日记', raw: '原文', fact: '存根', event: '事件', recent: '近几' }
+export const DEFAULT_LAYERS = ['memory', 'raw', 'event']
 
 /**
  * 查询和正文之间有没有「实义字面重合」。
@@ -270,7 +271,71 @@ function collectLayer(db, aid, layer, q, opt) {
   if (layer === 'diary') return diaryLayer(db, aid, q, opt.days)
   if (layer === 'raw') return rawLayer(db, aid, q, opt)
   if (layer === 'fact') return factLayer(db, aid, q)
+  if (layer === 'event') return eventLayer(db, aid, q)
+  if (layer === 'recent') return recentLayer(db, aid, q)
   return []
+}
+
+/** 2026-12-08（W3-2）：`recent`——最近 2 天、还没被切成件的原文（今天刚说的话先以碎片出现）。 */
+function recentLayer(db, aid, q) {
+  const t = String(q || '').replace(/\s+/g, '')
+  const grams2 = []
+  for (let i = 0; i + 2 <= t.length && grams2.length < 6; i++) {
+    const g = t.slice(i, i + 2)
+    if (!grams2.includes(g)) grams2.push(g)
+  }
+  if (!grams2.length) return []
+  const since = new Date(Date.now() - 2 * 86400000).toISOString()
+  // 2026-12-08（横审 W3H-03）：先按 day 收窄（有索引），再 LIKE——别顺 agent 索引扫全表。
+  const sinceDay = since.slice(0, 10)
+  const found = new Map()
+  try {
+    for (const g of grams2) {
+      const rows = db.prepare(`SELECT f.id, f.text, f.created_at FROM fragments f
+        WHERE f.agent_id=? AND f.day>=? AND f.created_at>=? AND f.role IN ('user','assistant')
+          AND NOT EXISTS (SELECT 1 FROM event_members m WHERE m.fragment_id=f.id)
+          AND f.text LIKE ? ORDER BY f.created_at DESC LIMIT 20`).all(aid, sinceDay, since, `%${g}%`)
+      for (const r of rows) if (!found.has(r.id)) found.set(r.id, r)
+    }
+  } catch { return [] }
+  return [[...found.values()].map((r) => ({
+    id: String(r.id),
+    text: String(r.text || '').slice(0, 400),
+    at: String(r.created_at || ''),
+    e: 0.55,
+  }))]
+}
+
+/** 2026-12-08（W3-2）：件层——`memory_search` 直接在 events_v2 上按字面撞（title/summary/cues）。 */
+function eventLayer(db, aid, q) {
+  const t = String(q || '').replace(/\s+/g, '')
+  const grams2 = []
+  for (let i = 0; i + 2 <= t.length && grams2.length < 8; i++) {
+    const g = t.slice(i, i + 2)
+    if (!grams2.includes(g)) grams2.push(g)
+  }
+  if (!grams2.length) return []
+  const found = new Map()
+  try {
+    for (const g of grams2) {
+      // 2026-12-08（横审 W3H-01/02）：封口的旧件（status='closed'）不进读；e 按命中 gram 数给，不固定 0.6。
+      const rows = db.prepare(`SELECT id, day, title, summary, start_at FROM events_v2
+        WHERE agent_id=? AND (status IS NULL OR status<>'closed') AND (title LIKE ? OR summary LIKE ? OR cues LIKE ?)
+        ORDER BY day DESC LIMIT 20`).all(aid, `%${g}%`, `%${g}%`, `%${g}%`)
+      for (const r of rows) {
+        const hit = found.get(r.id)
+        if (hit) hit.n = Number(hit.n || 1) + 1
+        else found.set(r.id, { ...r, n: 1 })
+      }
+    }
+  } catch { return [] }
+  return [[...found.values()].map((r) => ({
+    id: String(r.id),
+    text: [r.day, r.title, r.summary].filter(Boolean).join(' · ').slice(0, 400),
+    at: r.start_at || (r.day ? r.day + 'T00:00:00.000Z' : ''),
+    // 多颗 gram 撞上才更像「真的对得上」：1 颗 0.35（过 0.12 门），2 颗 0.5，3+ 颗 0.65
+    e: Math.min(0.65, 0.2 + 0.15 * Number(r.n || 1)),
+  }))]
 }
 
 // ---------------------------------------------------------------- 融合
@@ -294,15 +359,20 @@ export function fusePhrasings(perPhrase) {
 /** 原文命中时带上前后的几句，别只给一句孤零零的话。 */
 function withContext(db, aid, items, n) {
   if (!n || !items.length) return items
+  // 2026-12-08（横审 J2）：邻域按「同会话 + 锚点时间 ±10 分钟」取，不再用 seq——
+  // 补缺行的 seq 是会话末尾，按 seq 取邻域会端出隔天的话。
   const stmt = db.prepare(`SELECT role,seq,text,created_at FROM fragments
-    WHERE agent_id=? AND session_id=? AND seq BETWEEN ? AND ? ORDER BY seq`)
+    WHERE agent_id=? AND session_id=? AND created_at>=? AND created_at<=? ORDER BY created_at, seq`)
   for (const it of items) {
     try {
-      const row = db.prepare('SELECT session_id,seq FROM fragments WHERE id=?').get(it.id)
+      const row = db.prepare('SELECT session_id,seq,created_at FROM fragments WHERE id=?').get(it.id)
       if (!row) continue
       const seq = Number(row.seq) || 0
-      const rows = stmt.all(aid, row.session_id, seq - n, seq + n)
-      it.near = rows.filter((r) => Number(r.seq) !== seq).map((r) => ({
+      const at = Date.parse(row.created_at)
+      if (!Number.isFinite(at)) continue
+      const rows = stmt.all(aid, row.session_id, new Date(at - 10 * 60000).toISOString(), new Date(at + 10 * 60000).toISOString())
+      it.near = rows.filter((r) => !(Number(r.seq) === seq && String(r.created_at) === String(row.created_at))).map((r) => ({
+        // 邻域按时间取，但 prev/next 仍按 seq 判（同一毫秒的几行时间分不出先后）
         rel: Number(r.seq) < seq ? 'prev' : 'next',
         role: r.role === 'user' ? 'user' : 'assistant',
         text: norm(r.text).slice(0, 160),
@@ -379,6 +449,14 @@ export async function recallTool(db, aid, args = {}) {
     }
     out.items = keep
   }
+  // 2026-12-07（W1-deep2）：memory / raw / fact 三层都过忘口——**无条件跑**。
+  // 原来这段在 if (detail === 'full') 里，默认 brief 模式根本不遗忘（判官 F-01）。
+  try {
+    if (out.items.length) {
+      const drop = forgottenItemIds(db, aid, out.items)
+      if (drop.size) out.items = out.items.filter((x) => !drop.has(String(x.id)))
+    }
+  } catch { /* 忘口读不到就不过滤 */ }
   for (const it of out.items) {
     it.text = plan.detail === 'full' ? it.text.slice(0, FULL_MAX) : it.text.slice(0, BRIEF_MAX)
     if (!it.near) delete it.near

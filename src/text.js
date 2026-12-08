@@ -79,7 +79,7 @@ export function looksLikeRuntimeNoise(text) {
  */
 const SUBAGENT_TASK = /^(?:你是一个「[^」]{1,12}」子代理|你是本会话的团队成员|你是编码助手，工作目录|你是研究助理。任务：|你是实验执行员|你是情绪标注员[。，,]|你是(?:一个)?判定器[，。：]|你是只读审阅员[。，]|你是(?:严格的)?(?:文档审稿人|反方辩护人|实现核查员))/
 
-const MACHINE_MESSAGE = /^\s*(?:This is an automatically generated checkpoint|Background (?:subagent|job)\b|<compacted-summary>|<goal_(?:round|complete)>|Delegation depth for |You are a delegated subagent\b|你是一个「[^」]{1,12}」子代理|你是本会话的团队成员|你是编码助手，工作目录|你是研究助理。任务：|你是实验执行员|你是情绪标注员[。，,]|你是(?:一个)?判定器[，。：]|你是只读审阅员[。，]|你是(?:严格的)?(?:文档审稿人|反方辩护人|实现核查员))/i
+const MACHINE_MESSAGE = /^\s*(?:This is an automatically generated checkpoint|Background (?:subagent|job)\b|<compacted-summary>|<goal_[a-z_]+>|Delegation depth for |You are a delegated subagent\b|你是一个「[^」]{1,12}」子代理|你是本会话的团队成员|你是编码助手，工作目录|你是研究助理。任务：|你是实验执行员|你是情绪标注员[。，,]|你是(?:一个)?判定器[，。：]|你是只读审阅员[。，]|你是(?:严格的)?(?:文档审稿人|反方辩护人|实现核查员))/i
 
 /**
  * 只接受一句话：去引号、取首行、压长度、拦技术噪音和框架词。

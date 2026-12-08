@@ -93,10 +93,11 @@ const r5 = writeEventsV2(db, aid, {
     fragmentIds: ['f1', 'f2', 'f3', 'f4', 'f5', 'f6'],
   }],
 })
-ok('重切替换：旧两件清掉、只留新一件', r5.removed === 2 && r5.added === 1 && db.prepare('SELECT COUNT(*) c FROM events_v2').get().c === 1, r5)
-ok('重切替换：成员跟着换（6 条全在新件里）', db.prepare('SELECT COUNT(*) c FROM event_members').get().c === 6)
+// 2026-12-07（W2-2）：重切不再删行——旧两件保留（首末碎片配不上），只加新一件。
+ok('重切替换：旧件不删、只加新一件', r5.removed === 0 && r5.added === 1 && db.prepare('SELECT COUNT(*) c FROM events_v2').get().c === 3, r5)
+ok('重切替换：成员保留 + 新件 6 条', db.prepare('SELECT COUNT(*) c FROM event_members').get().c === 12)
 ok('重切替换：别的天一行不动', db.prepare('SELECT COUNT(*) c FROM events_v2 WHERE day<>?').get(day).c === 0)
-ok('重切替换：不留孤儿成员（整天替换干净）', db.prepare('SELECT COUNT(*) c FROM event_members m WHERE NOT EXISTS (SELECT 1 FROM events_v2 e WHERE e.id=m.event_id)').get().c === 0)
+ok('重切替换：不留孤儿成员', db.prepare('SELECT COUNT(*) c FROM event_members m WHERE NOT EXISTS (SELECT 1 FROM events_v2 e WHERE e.id=m.event_id)').get().c === 0)
 
 // 坏数据：一件没 title → 整批回滚（新的一天，免得和上面的幂等打架）
 const day2 = '2026-11-18'

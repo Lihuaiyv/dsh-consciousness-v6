@@ -22,8 +22,9 @@ function json(v, fallback) {
 export function logRetrieval(db, aid, rec = {}) {
   try {
     const at = String(rec.at || now())
-    db.prepare(`INSERT INTO retrieval_log(id,agent_id,at,scene,query,why,counts,kept,dropped,items,tokens,ms)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    db.prepare(`INSERT INTO retrieval_log(id,agent_id,at,scene,query,why,counts,kept,dropped,items,tokens,ms,
+        hit_n,quota_n,injected_n,used_n)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       nid('rlg_'), aid, at, String(rec.scene || 'S1'), String(rec.query || '').slice(0, 200),
       rec.why == null ? null : JSON.stringify(rec.why).slice(0, 800),
       rec.counts == null ? null : JSON.stringify(rec.counts).slice(0, 800),
@@ -31,6 +32,7 @@ export function logRetrieval(db, aid, rec = {}) {
       rec.dropped == null ? null : JSON.stringify(rec.dropped).slice(0, 800),
       Number(rec.items || 0), Number(rec.tokens || 0),
       rec.ms == null ? null : Math.round(Number(rec.ms) || 0),
+      Number(rec.hit_n || 0), Number(rec.quota_n || 0), Number(rec.injected_n || 0), Number(rec.used_n || 0),
     )
     if (Math.random() < 0.02) pruneRetrievalLog(db, aid)
     return true
@@ -79,7 +81,9 @@ export function retrievalStats(db, aid, days = 7) {
   const since = new Date(Date.now() - d * 86400000).toISOString()
   let rows = []
   try {
+    // 2026-12-07（W1-deep4）：四个新列也要读出来，不然拆开等于没拆（判官 C W1-7-03）。
     rows = db.prepare(`SELECT scene, COUNT(*) n, AVG(items) items, AVG(tokens) tokens, AVG(ms) ms,
+        SUM(hit_n) hit, SUM(quota_n) quota, SUM(injected_n) injected, SUM(used_n) used,
         SUM(CASE WHEN items=0 THEN 1 ELSE 0 END) empty
       FROM retrieval_log WHERE agent_id=? AND at>=? GROUP BY scene ORDER BY n DESC`).all(aid, since)
   } catch { rows = [] }
@@ -90,6 +94,9 @@ export function retrievalStats(db, aid, days = 7) {
     items: Number((Number(r.items) || 0).toFixed(2)),
     tokens: Math.round(Number(r.tokens) || 0),
     ms: Math.round(Number(r.ms) || 0),
+    // 2026-12-07（W1-deep4）：相关命中 / 配额补位 / 进块 / 用上
+    hit: Number(r.hit || 0), quota: Number(r.quota || 0),
+    injected: Number(r.injected || 0), used: Number(r.used || 0),
     empty_rate: Number(r.n ? Number(r.empty) / Number(r.n) : 0),
   }))
   const total = scenes.reduce((s, x) => s + x.calls, 0)
