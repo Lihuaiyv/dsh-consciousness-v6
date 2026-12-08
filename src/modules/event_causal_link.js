@@ -195,7 +195,8 @@ export function verifyShared(shared, fragsA, fragsB, extraA = '', extraB = '') {
   if (!s || len > 24) return { ok: false, text: '' }
   if (len < 2) return { ok: false, text: '' } // 中文概念名大多是 2 字（判边 / 重载 / 动机），所以 2 字可以，靠泛词表和「两边原话都有」把关
   if (SHARED_GENERIC.has(s)) return { ok: false, text: '' }
-  const textOf = (frags, extra) => strip((frags || []).map((f) => f.text).join('')) + strip(extra || '')
+  // 2026-12-08（审查 P2-11）：碎片之间用分隔符拼接，避免「上一片尾 + 下一片头」撞出假的共同对象
+  const textOf = (frags, extra) => (frags || []).map((f) => strip(f.text)).join('\u0001') + '\u0001' + strip(extra || '')
   return textOf(fragsA, extraA).includes(s) && textOf(fragsB, extraB).includes(s) ? { ok: true, text: s } : { ok: false, text: '' }
 }
 
@@ -256,7 +257,8 @@ export function diffuse(entries, edges, params = {}) {
   for (const e of edges) {
     const coef = e.kind === 'related' || e.kind === 'subevent' ? P.relatedHop : e.kind === 'same_as' ? 1 : Math.max(0.05, Math.abs(Number(e.pull) || 0))
     link(e.from_id, e.to_id, coef, 1)
-    link(e.to_id, e.from_id, coef, P.dirUp)
+    // 2026-12-08（审查 P2-5）：direction='both' 的边两个方向对称，不打 dirUp；只有 forward 才逆着打折
+    link(e.to_id, e.from_id, coef, e.direction === 'both' ? 1 : P.dirUp)
   }
   const reach = new Map()
   for (const [id, start] of entries) {
@@ -293,7 +295,7 @@ export function buildScope(db, aid, B, { tMs = null, params = {} } = {}) {
   const P = { ...SCOPE, ...params }
   const t = tMs != null ? tMs : Date.parse(B.start_at)
   const earlier = db.prepare(`SELECT id, session_id, day, start_at, end_at, title, summary, cues, status, extra
-    FROM events_v2 WHERE agent_id=? AND start_at < ? AND id<>? ORDER BY start_at`).all(aid, B.start_at, B.id)
+    FROM events_v2 WHERE agent_id=? AND start_at < ? AND id<>? AND COALESCE(status,'')<>'closed' ORDER BY start_at`).all(aid, B.start_at, B.id)
   const byId = new Map(earlier.map((r) => [r.id, r]))
   if (!earlier.length) return { lines: [], events: new Map(), n: 0, capped: false, entries: [] }
 
@@ -500,7 +502,7 @@ export const bumpFail = (db, id, rubric = RUBRIC) => { const n = failCount(db, i
 
 /** 2026-12-08（竖审 P1-4）：件的「内容指纹」——重切沿用 id 但内容（end_at/summary）可能变了，
  *  done 账里存一份，判前比对；变了就重判（否则内容变了永不重判）。 */
-export const eventSig = (B) => sha([String((B && B.end_at) || ''), String((B && B.summary) || '').slice(0, 200)])
+export const eventSig = (B) => sha([String((B && B.end_at) || ''), String((B && B.title) || ''), String((B && B.summary) || '').slice(0, 200), String((B && B.cues) || '')])
 const donePayload = (db, id, rubric = RUBRIC) => {
   const v = flagGet(db, fkey('done', rubric, id))
   if (v == null) return null
@@ -631,7 +633,9 @@ export function writeRow(db, aid, row, { nowIso }) {
   }
   // 2026-12-08（竖审 P1-5）：换版本重判时，新行不是 confirmed/weak（candidate/rejected）就先封旧行的话，
   // 原来读得到的 confirmed 会丢。只有新行真能读时才封旧行。
-  const keepOldReadable = !(row.status === 'confirmed' || row.status === 'weak')
+  // 2026-12-08（审查 P0）：判的是**实际要写的行 r**（可能刚被度上限降成 candidate），不是降级前的 row；
+  // 否则 capped 时会先封旧行、再写一条读不到的 candidate，这一对可读边归零且 done 账让它永不重判。
+  const keepOldReadable = !(r.status === 'confirmed' || r.status === 'weak')
   if (!keepOldReadable) for (const l of live) sealRow(db, l.id, 'rejudged', nowIso)
   try {
     db.prepare(`INSERT INTO event_edges(id,agent_id,from_id,to_id,kind,direction,pull,level,confidence,evidence,reason,status,resolution,judge,valid_from,valid_to,created_at,updated_at)
@@ -685,13 +689,13 @@ export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = ju
   let shared
   let cf
   if (judged.relation !== 'none') {
-    verify = verifyEvidence(judged.evidence, fragsA, fragsB, { side: judged.side, extraA, extraB })
-    // 2026-12-08（r7 实测：全局放宽把 B2 从 77% 拉回 69%——假因果也容易过核了）。
-    // 所以只对 related 放宽（related→none 是 B1 的主要丢分），因果族仍只认原话。
     const isCausal = CAUSAL.includes(judged.relation)
+    // 2026-12-08（审查 P2-4）：因果族的证据和 uses 只认原话（标题/摘要不是「B 用了 A 的东西」）；
+    // 放宽只给 related 的共同对象，与 r8 的注释一致。
+    verify = verifyEvidence(judged.evidence, fragsA, fragsB, { side: judged.side, extraA: isCausal ? '' : extraA, extraB: isCausal ? '' : extraB })
     if (judged.relation === 'related' || isCausal) shared = verifyShared(judged.shared, fragsA, fragsB, isCausal ? '' : extraA, isCausal ? '' : extraB)
-    if (CAUSAL.includes(judged.relation)) {
-      uses = verifyEvidence(judged.uses, fragsA, [], { extraA })
+    if (isCausal) {
+      uses = verifyEvidence(judged.uses, fragsA, [], { extraA: '' })
       if (useCf && verify.ok && uses.ok) {
         const rawC = await call(complete, { system: CF_SYS, text: `A：${clip(A.title, 40)}｜${clip(A.summary, 100)}\nB：${clip(B.title, 40)}｜${clip(B.summary, 100)}`, maxTokens: 120, label: 'causal:cf' })
         calls++
@@ -812,23 +816,27 @@ export function daysToJudge(db, aid, { today, limit = 3, intra = false } = {}) {
  * 悬空扫除：
  *   level 0：任一端不在 events_v2；
  *   level −1：任一端碎片没了，或两个碎片不再同属一件（被重切）。
- * 封口 sealed='dangling'。返回封了几条。
+ * 端点没了封 sealed='dangling'；端点还在但件已 closed 封 sealed='closed-endpoint'。返回封了几条。
  */
 export function sweepDangling(db, aid, { nowIso = new Date().toISOString() } = {}) {
-  // 2026-12-08（竖审 P1-3）：端点「还在但已经封口（status='closed'）」的边也算悬空——重切后旧件被标 closed，
-  // 边还指着它，读口会带到幽灵件。一起封口，sealed='closed-endpoint'。
-  const rows0 = db.prepare(`SELECT e.id FROM event_edges e WHERE e.agent_id=? AND e.level=0 AND e.valid_to IS NULL
+  // 2026-12-08（竖审 P1-3）：端点「还在但已经封口（status='closed'）」的边也要收掉——重切后旧件被标 closed，
+  // 边还指着它，读口会带到幽灵件。原因分开记，不要和「端点根本不在」混成 dangling。
+  const gone = db.prepare(`SELECT e.id FROM event_edges e WHERE e.agent_id=? AND e.level=0 AND e.valid_to IS NULL
     AND (NOT EXISTS (SELECT 1 FROM events_v2 v WHERE v.id=e.from_id AND v.agent_id=e.agent_id)
-      OR NOT EXISTS (SELECT 1 FROM events_v2 v WHERE v.id=e.to_id AND v.agent_id=e.agent_id)
-      OR EXISTS (SELECT 1 FROM events_v2 v WHERE v.id=e.from_id AND v.agent_id=e.agent_id AND COALESCE(v.status,'')='closed')
+      OR NOT EXISTS (SELECT 1 FROM events_v2 v WHERE v.id=e.to_id AND v.agent_id=e.agent_id))`).all(aid)
+  const closed = db.prepare(`SELECT e.id FROM event_edges e WHERE e.agent_id=? AND e.level=0 AND e.valid_to IS NULL
+    AND (EXISTS (SELECT 1 FROM events_v2 v WHERE v.id=e.from_id AND v.agent_id=e.agent_id AND COALESCE(v.status,'')='closed')
       OR EXISTS (SELECT 1 FROM events_v2 v WHERE v.id=e.to_id AND v.agent_id=e.agent_id AND COALESCE(v.status,'')='closed'))`).all(aid)
   const rows1 = db.prepare(`SELECT e.id FROM event_edges e WHERE e.agent_id=? AND e.level=-1 AND e.valid_to IS NULL
     AND (NOT EXISTS (SELECT 1 FROM fragments f WHERE f.id=e.from_id)
       OR NOT EXISTS (SELECT 1 FROM fragments f WHERE f.id=e.to_id)
       OR NOT EXISTS (SELECT 1 FROM event_members a JOIN event_members b ON a.event_id=b.event_id
                      WHERE a.fragment_id=e.from_id AND b.fragment_id=e.to_id))`).all(aid)
-  for (const r of [...rows0, ...rows1]) sealRow(db, r.id, 'dangling', nowIso)
-  return rows0.length + rows1.length
+  const goneIds = new Set(gone.map((r) => r.id))
+  const closedOnly = closed.filter((r) => !goneIds.has(r.id))
+  for (const r of [...gone, ...rows1]) sealRow(db, r.id, 'dangling', nowIso)
+  for (const r of closedOnly) sealRow(db, r.id, 'closed-endpoint', nowIso)
+  return gone.length + closedOnly.length + rows1.length
 }
 
 /* ---------------- 件内（level −1）：只找「事内转折」 ---------------- */
@@ -904,7 +912,13 @@ export const intraFails = (db, id) => Number(flagGet(db, ikey('ifail', id))) || 
 export async function judgeIntra(db, aid, B, { complete, judge = judgeTag(), nowIso = new Date().toISOString() } = {}) {
   if (typeof complete !== 'function') throw new Error('judgeIntra 需要注入 complete')
   const out = { id: B.id, calls: 0, windows: 0, wrote: [] }
-  if (isIntraDone(db, B.id)) return { ...out, skipped: 'done' }
+  // 2026-12-08（审查 P1-2）：件内 done 也存内容指纹——重切沿用 id、内容变了要重判，
+  // 否则 idone 旗让这件再也不生成件内边。
+  const ip = (() => { try { return JSON.parse(flagGet(db, ikey('idone', B.id)) || 'null') } catch { return null } })()
+  if (ip) {
+    if (ip.sig === eventSig(B)) return { ...out, skipped: 'done' }
+    try { db.prepare('DELETE FROM flags WHERE key=?').run(ikey('idone', B.id)) } catch { /* 清不掉就继续判 */ }
+  }
   if (intraFails(db, B.id) >= FAIL_MAX) return { ...out, skipped: 'failed-out' }
   const frags = fragmentsOf(db, aid, B.id)
   if (!intraEligible(frags)) return { ...out, skipped: 'small' }
@@ -926,6 +940,11 @@ export async function judgeIntra(db, aid, B, { complete, judge = judgeTag(), now
       const fa = frags[t.from], fb = frags[t.to]
       const pairKey = [fa.id, fb.id].sort().join('|')
       if (used.has(pairKey)) continue
+      // 2026-12-08（审查 P1-3）：件内换 rubric 时，先封同对的旧版本活行再写；否则同 kind 撞唯一索引被吞、
+      // 不同 kind 会留下两条互相矛盾的「中途」。
+      const oldRows = db.prepare(`SELECT id, judge FROM event_edges WHERE agent_id=? AND level=-1 AND valid_to IS NULL
+        AND ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?))`).all(aid, fa.id, fb.id, fb.id, fa.id)
+      for (const o of oldRows) if (!String(o.judge || '').endsWith('@' + RUBRIC)) sealRow(db, o.id, 'rejudged', nowIso)
       // 2026-12-08（竖审 P1-6）：件内查重也按判词版本——以前换 rubric 后账重开、逐件重调模型，
       // 但查重不看版本，新边一条都写不进去（白跑一遍）。
       const dup = db.prepare(`SELECT id FROM event_edges WHERE agent_id=? AND level=-1 AND valid_to IS NULL
@@ -950,7 +969,7 @@ export async function judgeIntra(db, aid, B, { complete, judge = judgeTag(), now
       } catch { /* 撞唯一索引 = 已有，不算失败 */ }
     }
   }
-  flagSet(db, ikey('idone', B.id), JSON.stringify({ wrote: out.wrote.length, windows: out.windows, at: nowIso }))
+  flagSet(db, ikey('idone', B.id), JSON.stringify({ wrote: out.wrote.length, windows: out.windows, at: nowIso, sig: eventSig(B) }))
   return out
 }
 

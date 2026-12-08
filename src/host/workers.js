@@ -722,6 +722,8 @@ export function createWorkers(deps) {
   // 让路（主人刚说话 / 本地模型被占）就停，1 分钟后再来；模型没给出可用输出只记 fail，不写 rejected。
 
   let causalLinkTimer = null
+  // 2026-12-08（审查 P2-8）：1 分钟重试链只允许一条——存句柄、挂之前先清，避免 interval 与重试叠加
+  let causalRetryTimer = null
   let causalLinkBusy = false
 
   async function causalLinkTick(reason) {
@@ -762,8 +764,9 @@ export function createWorkers(deps) {
       causalLinkBusy = false
     }
     if (again) {
-      const t = setTimeout(() => { causalLinkTick('next').catch(() => {}) }, 60 * 1000)
-      if (t.unref) t.unref()
+      if (causalRetryTimer) clearTimeout(causalRetryTimer)
+      causalRetryTimer = setTimeout(() => { causalRetryTimer = null; causalLinkTick('next').catch(() => {}) }, 60 * 1000)
+      if (causalRetryTimer.unref) causalRetryTimer.unref()
     }
   }
 

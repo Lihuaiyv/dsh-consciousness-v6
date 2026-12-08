@@ -159,7 +159,8 @@ export function traceOf(db, aid, seedId, { nowMs = Date.now(), forgotten = null,
   if (!seed || eventHidden(db, aid, seedId, fg)) return null
   const strongOut = (id) => all.filter((e) => e.from_id === id && CAUSAL.includes(e.kind) && e.kind !== 'contradict' && e.direction === 'forward' && e.status === 'confirmed')
   const hop1 = strongOut(seedId)
-  const visible = (id) => evs.has(id) && !eventHidden(db, aid, id, fg)
+  // 2026-12-08（审查 P2-7）：封口（closed）的件不算可见——重切后旧件不该在窗口期里进「因/后来」
+  const visible = (id) => { const ev = evs.get(id); return !!ev && String(ev.status || '') !== 'closed' && !eventHidden(db, aid, id, fg) }
 
   const causes = all
     .filter((e) => e.to_id === seedId && CAUSAL.includes(e.kind) && e.kind !== 'contradict' && e.direction === 'forward' && e.status === 'confirmed' && visible(e.from_id))

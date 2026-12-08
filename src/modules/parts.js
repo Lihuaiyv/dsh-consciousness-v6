@@ -808,7 +808,7 @@ export const PARTS = [
       'src/modules/event_causal_link.js',
       'src/modules/event_causal_read.js',
     ],
-    entry: 'judgeDay / judgeIntraDay / judgeEvent / judgePairLink / sweepDangling（src/modules/event_causal_link.js，现行写链）；buildBaseGraph / writeJudgedEdges（src/modules/event_causal.js，旧底图/脚本仍用）；seedsV2 / readLineV2（src/modules/event_causal_read.js）',
+    entry: 'judgeDay / judgeIntraDay / judgeEvent / judgePairLink / sweepDangling（src/modules/event_causal_link.js）；buildBaseGraph / writeJudgedEdges（src/modules/event_causal.js）；seedsV2 / readLineV2（src/modules/event_causal_read.js）',
     exam: { file: 'scripts/check-event-causal.mjs', score: '48/48', note: '四条底图边 / 只加边不合并 / 覆盖不少于九成五 / 线是一句话 / 模型返回对象能取出文本，48 道' },
     assert: '表：event_edges；读：judgeDay / judgePairLink / readLineV2；回退：causal-before-part',
     swaps: [],

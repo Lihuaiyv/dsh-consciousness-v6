@@ -633,7 +633,7 @@
     {
       "file": "test/w4-causal-fixes.test.mjs",
       "timeoutMs": 60000,
-      "expect": 7
+      "expect": 8
     }
   ]
 }

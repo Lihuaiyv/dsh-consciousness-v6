@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { openDb } from '../src/db.js'
 import {
-  judgeDay, judgeEvent, judgePairLink, daysToJudge, writeRow, isDone,
+  judgeDay, judgeEvent, judgePairLink, daysToJudge, writeRow, isDone, sweepDangling,
 } from '../src/modules/event_causal_link.js'
 
 let pass = 0
@@ -113,6 +113,23 @@ const insMem = (db, ev, fr, day) => db.prepare('INSERT INTO event_members(event_
   const fragsB = db.prepare("SELECT f.* FROM event_members m JOIN fragments f ON f.id=m.fragment_id WHERE m.event_id='u2'").all()
   const pj = await judgePairLink({ A, B, fragsA, fragsB, complete: fake, aid: 'a1' })
   check('uncertain 因果边降 related weak', pj.row && pj.row.kind === 'related' && pj.row.status === 'weak', pj.row && { kind: pj.row.kind, status: pj.row.status })
+  db.close()
+}
+
+// 7. 端点还在但件已 closed：封口原因是 closed-endpoint，不是 dangling
+{
+  const db = mkDb('cls')
+  insEv(db, 'ev2_x', '2026-12-01', '10:00', '10:10', 's1', '还在的件', '还在')
+  insEv(db, 'ev2_y', '2026-12-01', '10:30', '10:40', 's1', '已封的件', '已封', 'closed')
+  writeRow(db, 'a1', {
+    id: 'ee_cls', agent_id: 'a1', from_id: 'ev2_x', to_id: 'ev2_y', kind: 'cause', direction: 'forward', pull: 0.9, level: 0,
+    confidence: 0.9, evidence: '一句证据', status: 'confirmed', resolution: null, judge: 'local:x@r6',
+    reason: '{}', valid_from: '2026-12-01T10:40:00.000Z', valid_to: null, created_at: nowIso, updated_at: nowIso,
+  }, { nowIso })
+  const n = sweepDangling(db, 'a1', { nowIso })
+  const row = db.prepare("SELECT valid_to, reason FROM event_edges WHERE id='ee_cls'").get()
+  const sealed = JSON.parse(row.reason).sealed
+  check('closed 端点封成 closed-endpoint', n === 1 && row.valid_to && sealed === 'closed-endpoint', { n, sealed })
   db.close()
 }
 
