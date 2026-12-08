@@ -21,6 +21,8 @@ addEvent(db, { id: 'X', title: '调整起名和切分', cues: ['落差切分'], 
 addEdge(db, { from: 'A', to: 'X', kind: 'cause', pull: 0.9, confidence: 0.9, evidence: '追问刚定的规则没生效', reason: JSON.stringify({ why: '追问规则', frag: 'raw_X_0' }) })
 
 let gate = { ok: true }
+// W5（2026-12-08）：event_trace 随 event.causal.inject 出现——测试里开 on 才读边（off 时工具会拒绝）。
+db.prepare("INSERT INTO flags(key,value) VALUES('event.causal.inject','on') ON CONFLICT(key) DO UPDATE SET value='on'").run()
 const tools = createActionTools({ getDb: () => db, getAgentId: () => AID, gateSearch: () => gate })
 const tool = tools.find((t) => t.name === 'event_trace')
 ok('工具存在，并和别的行动工具一样有 description / parameters / output.schema / render / execute', !!tool && tool.description && tool.parameters && tool.output.schema && typeof tool.output.render === 'function' && typeof tool.execute === 'function')
