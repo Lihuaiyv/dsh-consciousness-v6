@@ -1,6 +1,6 @@
 // 网格选词：位置 → 片 → 格 → 按典型度 × 浓淡挑一个词
 // 主线从 affect_v4.js 的 gridDistribution 进（不是开关；2026-11-23 清掉旧注释里那个已废弃的 affect.v4.grid 开关名）
-import { GRID_CELLS, GRID_ANNOT, GRID_SLOTS, GRID_LEVEL } from './lexicon_grid.js'
+import { GRID_CELLS, GRID_ANNOT, GRID_LEVEL } from './lexicon_grid.js'
 import { LEXICON_V4 } from './lexicon_v4.js'
 // 十四族那层 2026-11-21 整层删了：判断层每轮现判，判偏就拽词，没用。
 

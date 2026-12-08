@@ -18,10 +18,10 @@ import { createInboxItem } from '../selfmod_store.js'
 import { recallTool, renderRecall, LAYERS, DEFAULT_LAYERS } from '../recall_tool.js'
 import { eventTrace } from '../event_causal_read.js'
 import { ingestBrowse } from '../browse.js'
-import { recordFeel, feelRecall, FEEL_GUIDE } from '../feel.js'
+import { recordFeel, FEEL_GUIDE } from '../feel.js'
 import { ensureTable as ensureFrameTable } from '../frame_shadow.js'
 import { fireEmotion, closeEmotion } from '../affect_v4_shadow.js'
-import { submitPlan, currentMotivationTurn, latestPlan, latestPlanAny, logCheck, logToolUsed, pendingChecklist, lastMotivationAgent, PLAN_EXEMPT, CLOSE_SAFE } from '../motivation.js'
+import { submitPlan, currentMotivationTurn, latestPlan, latestPlanAny, logCheck, logToolUsed, pendingChecklist, PLAN_EXEMPT, CLOSE_SAFE } from '../motivation.js'
 import { settleEmotion } from '../emotion_event.js'
 import { judgeClimb, judgeBlockHit } from '../intent_judge.js'
 import { judgeCausal } from '../intent_causal_judge.js'
@@ -34,7 +34,7 @@ import { hostChat, llmAvailable } from '../../host/llm.js'
 // 真走到那个分支会抛 ReferenceError（只在宿主流不可用时才踩到，所以一直没露）。
 import { hostComplete } from '../host_llm.js'
 import { executeHear, executeSay, markVoiceExpect, markVoiceShape, takeVoiceShape, lastAssistantReply, maybeSpeakReply } from './voice.js'
-import { readHeartNote, readHeartNotes, writeHeartNote, clearHeartNote, heartNoteStatus, heartNoteWakeTick } from '../heartnote.js'
+import { readHeartNotes, writeHeartNote, clearHeartNote, heartNoteStatus, heartNoteWakeTick } from '../heartnote.js'
 
 export const PORT_LABELS = {
   send_message: '发消息（微信 / QQ）',

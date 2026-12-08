@@ -25,7 +25,7 @@ import { model, getFlag, setFlag } from '../kernel.js'
 import { looksLikeRuntimeNoise } from '../text.js'
 import { localCutOn, localDailyFallbackOn, localComplete } from './local_llm.js'
 // 2026-11-15（D59）：白天用〔留〕点名的句子，切事时优先当证据。
-import { pinsBetween, pinsWithTime } from './quote_pin.js'
+import { pinsWithTime } from './quote_pin.js'
 
 const GAP_MS = 4 * 3600 * 1000     // 清醒段：≥4 小时没人说话
 const CHUNK_CHARS = 3000           // 单次喂模型的正文上限（2026-11-12 实测后收紧：12000 会 fetch failed）

@@ -43,7 +43,7 @@ import path from 'node:path'
 // 注意：这里**不 import kernel.js**。kernel.js 会 import model.js，model.js 又要用本模块，
 // 静态引入会成环（拿到的可能是半初始化的绑定）。所以通道不碰参数库，参数就是写死的这份。
 import { dataDir, repoRoot } from '../paths.js'
-import { compareQueued, BLOCK, blockOf, blockOfTask } from './queue_policy.js'
+import { compareQueued, blockOf, blockOfTask } from './queue_policy.js'
 
 /* ---------------- 写死的参数（不许改，改了要申请） ---------------- */
 
