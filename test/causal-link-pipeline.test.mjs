@@ -242,7 +242,7 @@ for (const [name, uses] of [['没写 uses', undefined], ['uses 是编的（A 里
   const T = makeDb('nofrag'); const { B } = seed(T)
   T.db.prepare("DELETE FROM event_members WHERE event_id='B'").run()
   const r = await judgeEvent(T.db, AID, B, { ...OPT, complete: fake({ triage: T1, seam: SEAM_CAUSE, cf: CF_GONE }).complete })
-  ok('B 没有碎片：不炸；证据核不上 → 因果族 candidate（不读）', !r.failed && edges(T.db)[0] && edges(T.db)[0].status === 'candidate', { r, e: edges(T.db) })
+  ok('B 没有碎片：不炸；记失败 no-fragments（不写行、不记 done）', r.failed === 'no-fragments' && edges(T.db).length === 0 && !isDone(T.db, 'B'), { r, e: edges(T.db) })
   T.close()
 }
 
@@ -284,7 +284,7 @@ for (const [name, shared] of [['没写 shared', undefined], ['shared 是泛词',
 // ---- 4 方向 ----
 for (const [name, seam, want] of [
   ['revise B_to_A：from=B（被改写的是上游）', { relation: 'revise', arrow: 'B_to_A', tier: 2, confidence: 0.8 }, { from: 'B', to: 'A', direction: 'forward' }],
-  ['cause unknown：较早→较晚 uncertain', { relation: 'enable', arrow: 'unknown', tier: 2, confidence: 0.8 }, { from: 'A', to: 'B', direction: 'uncertain' }],
+  ['cause unknown：降 related（both，读得到，不占因果入度）', { relation: 'enable', arrow: 'unknown', tier: 2, confidence: 0.8 }, { from: 'A', to: 'B', direction: 'both' }],
   ['subevent B_to_A：B 是小件 → from=B', { relation: 'subevent', arrow: 'B_to_A', tier: 1, confidence: 0.9 }, { from: 'B', to: 'A', direction: 'forward' }],
   ['same：from=较早，both', { relation: 'same', arrow: 'B_to_A', tier: 1, confidence: 0.9 }, { from: 'A', to: 'B', direction: 'both' }],
 ]) {
@@ -335,7 +335,7 @@ for (const [name, seam, want] of [
   const g = fake({ triage: '{"picks":[{"n":99,"rel":"causal"},{"n":0}],"new_line":false}', seam: '{"relation":"none"}', cf: 'x' })
   const T2 = makeDb('f3b'); const { B: B2 } = seed(T2)
   const r2 = await judgeEvent(T2.db, AID, B2, { ...OPT, complete: g.complete })
-  ok('triage 全是越界编号：挑 0 个，不炸；只判同会话前一件（1 次接缝），算成功', r2.picks === 0 && g.calls.seam === 1 && isDone(T2.db, 'B'), r2)
+  ok('triage 全是越界编号：记失败（不写行、不记 done）', r2.failed === 'triage' && edges(T2.db).length === 0 && !isDone(T2.db, 'B'), r2)
   T.close(); T2.close()
 }
 
@@ -434,8 +434,8 @@ for (const [name, seam, want] of [
   for (const [id, day] of [['d1', '2026-12-01'], ['d2', '2026-12-02'], ['d3', '2026-12-03'], ['d4', '2026-12-04']]) addEvent(d, { id, day, session: 'q' + id })
   const setF = (day) => d.prepare('INSERT INTO flags(key,value) VALUES(?,?)').run('events.cut.v2.' + day + '.doneAt', 'x')
   setF('2026-12-02'); setF('2026-12-03'); setF('2026-12-04')
-  ok('该判哪几天：要 doneAt、要早于今天、按时间从早到晚', JSON.stringify(daysToJudge(d, AID, { today: '2026-12-04' })) === '["2026-12-02","2026-12-03"]', daysToJudge(d, AID, { today: '2026-12-04' }))
-  ok('该判哪几天：没 doneAt 的 12-01 不判', !daysToJudge(d, AID, { today: '2026-12-09' }).includes('2026-12-01'))
+  ok('该判哪几天：要早于今天、按时间从早到晚（旧天没 doneAt 也放行）', JSON.stringify(daysToJudge(d, AID, { today: '2026-12-04' })) === '["2026-12-01","2026-12-02","2026-12-03"]', daysToJudge(d, AID, { today: '2026-12-04' }))
+  ok('该判哪几天：没 doneAt 的旧天（回填天）也放行', daysToJudge(d, AID, { today: '2026-12-09' }).includes('2026-12-01'))
   d.prepare('INSERT INTO flags(key,value) VALUES(?,?)').run(`event.causal.link.${RUBRIC}.done.d2`, '{}')
   ok('该判哪几天：整天都判完的天不再出现', !daysToJudge(d, AID, { today: '2026-12-09' }).includes('2026-12-02'))
   d.prepare('INSERT INTO flags(key,value) VALUES(?,?)').run(`event.causal.link.${RUBRIC}.fail.d3`, String(FAIL_MAX))

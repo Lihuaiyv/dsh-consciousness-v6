@@ -453,7 +453,7 @@
     {
       "file": "test/causal-link-worker.test.mjs",
       "timeoutMs": 90000,
-      "expect": 15
+      "expect": 16
     },
     {
       "file": "test/causal-read.test.mjs",
@@ -619,6 +619,21 @@
       "file": "test/w2-diary-upgrade.test.mjs",
       "timeoutMs": 60000,
       "expect": 5
+    },
+    {
+      "file": "test/w4-causal-step.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 13
+    },
+    {
+      "file": "test/w4-id-stable.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 7
+    },
+    {
+      "file": "test/w4-causal-fixes.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 7
     }
   ]
 }

@@ -710,86 +710,10 @@ export function createWorkers(deps) {
     if (eventCutTimer.unref) eventCutTimer.unref()
   }
 
-  // ---------------- 判边 worker（2026-11-17） ----------------
-  // 切事哪天 done 了，就判那天；跟切事同一个 30 分钟 tick，不靠 23:30 的定时消息、也不等 DSH 会话。
-  // 半夜关机也没事：下次开机 tick 看到「哪天 done 了但没判」，自己补上。
-
-  let causalJudgeTimer = null
-  let causalJudgeBusy = false
-  const CAUSAL_JUDGE_LOOKBACK_DAYS = 3
-
-  async function causalJudgeTick(reason) {
-    if (causalJudgeBusy) return
-    let d
-    try { d = ensureDb() } catch { return }
-    // 2026-12-07：旧判边读冻结的冷热库、写 hev_*，已被因果库写（causalLinkTick，读 events_v2、写 ev2_*）取代；
-    // `event.causal.write=on` 现在只属于新 worker，旧 tick 不许再动，免得两边各写一套 id 进同一张边表。
-    try { if (String(getFlag(d, 'event.causal.write') || 'off') === 'on') return } catch { /* 读不到就照旧 */ }
-    causalJudgeBusy = true
-    try {
-      // 从最近往前找「切完了但还没判」的那一天；一轮只判一天，防卡
-      let target = ''
-      for (let i = 0; i < CAUSAL_JUDGE_LOOKBACK_DAYS; i++) {
-        const day = localDay(new Date(Date.now() - i * 86400000))
-        let cut = ''
-        try { cut = String(getFlag(d, 'events.cut.' + day + '.state') || '') } catch { cut = '' }
-        if (cut !== 'done') continue
-        let judged = ''
-        try { judged = String(getFlag(d, 'event.causal.judged.' + day) || '') } catch { judged = '' }
-        if (judged) continue
-        target = day
-        break
-      }
-      if (!target) return
-      const aid = (enabledAgentIds(d) || [])[0]
-      if (!aid) return
-      __probe('causal-judge-start(' + reason + ') day=' + target)
-      // 在插件进程内直接判（2026-11-17）：宿主主模型只有这里调得到——独立脚本里没有宿主上下文，
-      // 会报 `chain: no adapter for chat`。所以不再 spawn 脚本。
-      const E = await import('../modules/event_causal.js')
-      const out = await E.judgeDay(d, aid, target, { via: 'main', limit: 400, canContinue: () => humanQuiet(d, aid) })
-      // 让路了（主人刚说话 / 本地模型被占着）：判过的已经记进 events，这天不写"判完"标记，下一轮接着判
-      if (out.stopped) {
-        __probe('causal-judge-yield(' + target + ') calls=' + out.calls + ' pairs=' + out.pairs)
-        // 别等半小时：让路之后 1 分钟就再试一次（让路窗口本身就是 1 分钟，主人一安静就能接上）
-        const retry = setTimeout(() => { causalJudgeTick('retry').catch(() => {}) }, 60 * 1000)
-        if (retry.unref) retry.unref()
-        return
-      }
-      // 一件都没判成：分两种——
-      //   待判本来就是 0（这天早判过了）：记标记收工，别每 5 分钟空转；
-      //   还有待判但一条没成（模型没通/全失败）：不记标记，下一轮重来。
-      if (out.calls === 0 && out.total > 0) {
-        if (!out.pending) {
-          try { setFlag(d, 'event.causal.judged.' + target, new Date().toISOString()) } catch { /* 记不上也无害 */ }
-          __probe('causal-judge-done(' + target + ') 早判过了，没有待判的')
-          return
-        }
-        __probe('causal-judge-nothing(' + target + ') total=' + out.total + ' pending=' + out.pending)
-        return
-      }
-      let wrote = 0
-      if (String(getFlag(d, 'event.causal.write') || 'off') === 'on') {
-        for (const item of out.judged) {
-          try { wrote += E.writeJudgedEdges(d, aid, [item], { nowMs: Date.now() }).written } catch { /* 单条失败不连累 */ }
-        }
-      }
-      try { setFlag(d, 'event.causal.judged.' + target, new Date().toISOString()) } catch { /* 记不上下次会重判，无害 */ }
-      __probe('causal-judge(' + target + ') calls=' + out.calls + ' pairs=' + out.pairs + ' usable=' + out.usable + ' wrote=' + wrote + ' judges=' + JSON.stringify(out.judges || {}))
-    } catch (e) {
-      __probe('causal-judge-err(' + reason + '):' + (e && e.message))
-    } finally {
-      causalJudgeBusy = false
-    }
-  }
-
-  function startCausalJudgeWorker() {
-    // 启动后等 90 秒（让切事和迁移先跑），之后每 30 分钟看一眼
-    const boot = setTimeout(() => { causalJudgeTick('boot').catch(() => {}) }, 90 * 1000)
-    if (boot.unref) boot.unref()
-    causalJudgeTimer = setInterval(() => { causalJudgeTick('tick').catch(() => {}) }, 30 * 60 * 1000)
-    if (causalJudgeTimer.unref) causalJudgeTimer.unref()
-  }
+  // ---------------- 判边 worker（2026-11-17）已退役（2026-12-08，W4） ----------------
+  // 旧 tick 读冻结的冷热库、写 hev_*；W4 起判边有两个入口（worker 每 30 分钟 / nightly 每夜），
+  // 共用同一把锁（acquireTickLock）和同一套 done/fail 账。
+  // 旧 startCausalJudgeWorker 已从 index.js 启动清单和本文件返回对象里删掉，不再启动。
 
   // ---------------- 因果库写 worker（2026-12-07） ----------------
   // 设计：docs/功能/1-记忆-读与联想/设计-因果库-存写读忘-2026-12-07.md §4。
@@ -809,6 +733,10 @@ export function createWorkers(deps) {
     let again = false
     try {
       const L = await import('../modules/event_causal_link.js')
+      // W4：和夜间管线（causalLinkStep）共用一把锁，避免两边同一天同时判、重复叫模型
+      const lockToken = L.acquireTickLock(d, { by: 'worker', ttlMs: 30 * 60e3 })
+      if (!lockToken) return
+      try {
       const intraOn = String(getFlag(d, 'event.causal.intra') || 'off') === 'on'
       for (const aid of (enabledAgentIds(d) || [])) {
         try { const n = L.sweepDangling(d, aid); if (n) __probe('causal-link-sweep n=' + n) } catch { /* 扫不动下次再扫 */ }
@@ -818,14 +746,16 @@ export function createWorkers(deps) {
         // 测试可以注入假模型（deps.causalComplete）；生产走本地唯一通道
         const complete = typeof deps.causalComplete === 'function' ? deps.causalComplete : L.localCompleteFor(d)
         __probe('causal-link-start(' + reason + ') day=' + days[0])
-        const sum = await L.judgeDay(d, aid, days[0], { complete, canContinue })
+        const sum = await L.judgeDay(d, aid, days[0], { complete, canContinue, lockToken })
         let intra = null
-        if (intraOn && !sum.stopped) intra = await L.judgeIntraDay(d, aid, days[0], { complete, canContinue })
+        if (intraOn && !sum.stopped) intra = await L.judgeIntraDay(d, aid, days[0], { complete, canContinue, lockToken })
         __probe('causal-link(' + days[0] + ') ' + JSON.stringify({ judged: sum.judged, skipped: sum.skipped, failed: sum.failed, calls: sum.calls, wrote: sum.wrote, byKind: sum.byKind, stopped: sum.stopped, intra: intra && { judged: intra.judged, wrote: intra.wrote, failed: intra.failed } }))
         // 让路了、或这一天判完后还有别的天待判：1 分钟后接着来，不等半小时
         if (sum.stopped || (intra && intra.stopped) || L.daysToJudge(d, aid, { today: localDay(new Date()), limit: 1, intra: intraOn }).length) again = true
-        break
+        // 2026-12-08（竖审 P2-3）：多 agent 时别只判第一个就 break——continue 让后面的也有机会。
+        continue
       }
+      } finally { L.releaseTickLock(d, lockToken) }
     } catch (e) {
       __probe('causal-link-err(' + reason + '):' + (e && e.message))
     } finally {
@@ -853,7 +783,6 @@ export function createWorkers(deps) {
     startGrowPrefsWorker,
     startWeChatInboxWorker,
     startEventCutWorker,
-    startCausalJudgeWorker,
     startCausalLinkWorker,
     /** 对话刚入队后立刻踢一脚，不等 30 秒轮询。 */
     kickExtractionTick: () => { runExtractionTick() },
@@ -863,6 +792,5 @@ export function createWorkers(deps) {
     _wechatWinScriptExists: () => fs.existsSync(WECHAT_WIN_SCRIPT),
     _humanQuiet: (db, aid) => humanQuiet(db, aid),
     _causalLinkTick: (reason) => causalLinkTick(reason),
-    _causalJudgeTick: (reason) => causalJudgeTick(reason),
   }
 }

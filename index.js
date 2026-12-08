@@ -422,7 +422,7 @@ try { hydrateFromRaw(db, aid) } catch { /* 重放失败不影响启动 */ }
     // 事件库：每天切前一天，直接写冷库+热库（不再靠手跑 JSON / 脚本）
     try { workers().startEventCutWorker() } catch { /* 切事 worker 起不来不影响启动 */ }
     // 判边跟着切事走：切事哪天 done 了，后台自己判那天，不等人开口（2026-11-17）
-    try { workers().startCausalJudgeWorker() } catch { /* 判边 worker 起不来不影响启动 */ }
+    // 2026-12-08（W4）：旧 startCausalJudgeWorker 退役；判边只走 startCausalLinkWorker（读 events_v2 / 写 ev2_*）。
     try { workers().startCausalLinkWorker() } catch { /* 因果库写 worker 起不来不影响启动（默认 event.causal.write=off，本来也不干活） */ }
     // 本地模型服务：2026-11-22 改成跟随 DSH 启动、隐藏窗口、常驻看门狗，并预热 14B 和语义模型。
     try { startLocalModels(db) } catch { /* 本地起不来不影响启动 */ }

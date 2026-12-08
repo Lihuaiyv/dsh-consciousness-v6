@@ -1,6 +1,11 @@
 /**
  * 大因果体 · 底图（规则版，不调模型）。
  *
+ * ⚠️ 2026-12-08（W4）：**生产判边已全部改走 `event_causal_link.js`**（读 `events_v2`、写 `ev2_*`）。
+ * 本文件不再被 src 里的生产代码 import；旧 `startCausalJudgeWorker` 已退役。
+ * 现在还在用它的只有零件册（parts.js 登记）与几个一次性脚本（check-event-causal / check-graph-metrics / judge-causal）。
+ * 读口（W5 退役项）也还在这里，别把这句当「可以删了」。
+ *
  * 按 `docs/功能/1-记忆-读与联想/思路-大因果体检索-2026-11-14.md` 来：
  *   §4.3 存一条关系：pull（−1~+1，符号是方向）+ direction + level + 证据 + 状态；kind 只作标签。
  *   §5.1 先认「同一件事」（same_as），只写边，**不自动合并事件**。

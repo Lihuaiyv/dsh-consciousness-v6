@@ -48,20 +48,21 @@ const drain = async (max = 12) => { for (let i = 0; i < max; i++) { const c = ca
 await w._causalLinkTick('t')
 ok('开关默认 off：tick 不调模型、不写边', calls === 0 && edges().length === 0, { calls })
 
-// 2 on：只判最早的一天，一次一天
+// 2 on：按时间从早到晚、一次一天；**旧天没 doneAt 也放行**（回填的 21 天就缺这个章，2026-12-08 修）
 flag('event.causal.write', 'on')
 await w._causalLinkTick('t')
-ok('on：第一次 tick 只判最早的已收天 12-01（一次一天）', JSON.stringify(days()) === '["2026-12-01"]', days())
-ok('on：12-01 的第 2 件接在第 1 件后面写了 confirmed（第 1 件的范围里有更早的 11-30 两件，所以共 2 条）', edges().length === 2 && edges().every((e) => e.status === 'confirmed') && edges().some((e) => e.from_id === 'a1' && e.to_id === 'a2'), edges().map((e) => e.from_id + '>' + e.to_id))
+ok('on：第一次 tick 只推进一天（最早 11-30；旧天没 doneAt 也放行）', JSON.stringify(days()) === '["2026-11-30"]', days())
+await w._causalLinkTick('t')
+ok('on：第二次 tick 判 12-01，第 2 件接在第 1 件后面写了 confirmed', edges().some((e) => e.from_id === 'a1' && e.to_id === 'a2' && e.status === 'confirmed'), edges().map((e) => e.from_id + '>' + e.to_id))
 ok('on：用的标签都是 causal:（夜间整理块）', seen.every((l) => l.startsWith('causal:')), [...new Set(seen)])
 ok('件内默认 off：没有 level −1 的边', edges(-1).length === 0)
 
-// 3 再 tick：下一天；今天和没 doneAt 的不判
+// 3 再 tick：下一天；今天（没过完）不判
 await w._causalLinkTick('t')
-ok('第二次 tick 判 12-02', JSON.stringify(days()) === '["2026-12-01","2026-12-02"]', days())
+ok('第三次 tick 判 12-02', JSON.stringify(days()) === '["2026-11-30","2026-12-01","2026-12-02"]', days())
 await w._causalLinkTick('t')
 const judgedIds = new Set(edges().map((e) => e.to_id))
-ok('今天（没过完）和没有 doneAt 的 11-30 自己不被判（它们可以当更早的件出现在别人的范围里）', !['t1', 't2', 'n1', 'n2'].some((x) => judgedIds.has(x)), [...judgedIds])
+ok('今天（没过完）不被判', !['t1', 't2'].some((x) => judgedIds.has(x)), [...judgedIds])
 const c1 = calls
 await w._causalLinkTick('t')
 ok('都判完后再 tick：0 次新调用（幂等）', calls === c1, { calls, c1 })
@@ -69,7 +70,7 @@ ok('都判完后再 tick：0 次新调用（幂等）', calls === c1, { calls, c
 // 4 件内开关
 flag('event.causal.intra', 'on')
 await w._causalLinkTick('t')
-ok('件内 on：之前判完件间的天也会补跑件内（最早的 12-01），写 level −1 的边', edges(-1).length > 0 && edges(-1).every((e) => ['a1', 'a2'].includes(JSON.parse(e.reason).event)), edges(-1).map((e) => e.reason))
+ok('件内 on：之前判完件间的天也会补跑件内，写 level −1 的边', edges(-1).length > 0 && edges(-1).every((e) => ['a1', 'a2', 'n1', 'n2'].includes(JSON.parse(e.reason).event)), edges(-1).map((e) => e.reason))
 mk('c1', '2026-12-03', '01:00', '01:10', 's1'); mk('c2', '2026-12-03', '02:00', '02:10', 's1')
 flag('events.cut.v2.2026-12-03.doneAt', 'x')
 await drain()
@@ -86,12 +87,11 @@ db.prepare("UPDATE chat_turns SET created_at=? WHERE id='hq1'").run(new Date(Dat
 await drain()
 ok('让路结束：安静后接着判', edges().some((e) => e.to_id === 'd2'))
 
-// 6 旧 tick 不再双写
+// 6 旧判边 tick 已退役（2026-12-08，W4）：钩子不再存在，也不会双写
 flag('events.cut.2026-12-02.state', 'done')
 const before = db.prepare('SELECT COUNT(*) c FROM event_edges').get().c
-const flagsBefore = db.prepare("SELECT COUNT(*) c FROM flags WHERE key LIKE 'event.causal.judged.%'").get().c
-await w._causalJudgeTick('t')
-ok('旧判边 tick：write=on 时直接让路，不写边、不记 judged 标记', db.prepare('SELECT COUNT(*) c FROM event_edges').get().c === before && db.prepare("SELECT COUNT(*) c FROM flags WHERE key LIKE 'event.causal.judged.%'").get().c === flagsBefore)
+ok('旧判边 tick 已退役（_causalJudgeTick 不再存在）', typeof w._causalJudgeTick === 'undefined')
+ok('退役后边数不变', db.prepare('SELECT COUNT(*) c FROM event_edges').get().c === before)
 
 // 7 悬空扫除接在 tick 里
 db.prepare("DELETE FROM event_members WHERE event_id='a2'").run()

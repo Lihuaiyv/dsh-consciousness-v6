@@ -98,6 +98,41 @@ export function consolidationLog(db, aid, days = 14) {
 }
 
 /**
+ * W4 因果判边的一步（夜间管线用；和后台 worker 共用同一份账与一把锁）。
+ * 只判「切事 v2 已收（doneAt）、早于本地今天」的天，按时间从早到晚、一次一天；
+ * 开关 event.causal.write=on 才跑；失败不写 rejected（只在 event_causal_link 里记 fail 账）。
+ */
+export async function causalLinkStep(db, aid, { opt = {} } = {}) {
+  let writeOn = false
+  try { writeOn = String(getFlag(db, 'event.causal.write') || 'off') === 'on' } catch { writeOn = false }
+  if (!writeOn) return { ok: true, skipped: 'off' }
+  const L = await import('./event_causal_link.js')
+  const tok = L.acquireTickLock(db, { by: 'nightly', ttlMs: 30 * 60e3 })
+  if (!tok) return { ok: true, skipped: 'busy' }
+  try {
+    const swept = L.sweepDangling(db, aid)
+    let intraOn = false
+    try { intraOn = String(getFlag(db, 'event.causal.intra') || 'off') === 'on' } catch { intraOn = false }
+    const days = L.daysToJudge(db, aid, { today: localDay(new Date()), limit: 1, intra: intraOn })
+    if (!days.length) return { ok: true, swept, days: 0 }
+    const complete = typeof opt.causalComplete === 'function' ? opt.causalComplete : L.localCompleteFor(db)
+    const canContinue = () => true
+    const sum = await L.judgeDay(db, aid, days[0], { complete, canContinue, lockToken: tok })
+    let intra = null
+    if (intraOn && !sum.stopped) {
+      try { intra = await L.judgeIntraDay(db, aid, days[0], { complete, canContinue, lockToken: tok }) } catch (e) { intra = { error: String((e && e.message) || e).slice(0, 120) } }
+    }
+    return {
+      ok: !sum.failed, swept, day: days[0], events: sum.events, judged: sum.judged,
+      // 2026-12-08（横审 P2-1）：别占用 `skipped` 这个「跳过标记」的字段（_summary 用 !!skipped 判），
+      // 事件级的跳过数单独叫 skippedEvents。
+      skippedEvents: sum.skipped, failed: sum.failed, calls: sum.calls, wrote: sum.wrote,
+      byKind: sum.byKind, byStatus: sum.byStatus, stopped: sum.stopped, intra,
+    }
+  } finally { L.releaseTickLock(db, tok) }
+}
+
+/**
  * 巩固某一天。已经做过就跳过（除非 force）。
  * @returns {Promise<{day:string, skipped?:boolean, steps:Array}>}
  */
@@ -485,6 +520,11 @@ export async function runNightly(db, aid, opt = {}) {
   } catch (e) {
     push('reappraise', { ok: false, error: String(e && e.message).slice(0, 120) })
   }
+
+  // ⑯ 因果判边（W4）：夜间管线的一步；和后台 worker 互斥，一次判一天。
+  // 2026-12-08（横审 P1-3）：工作模式按夜巡规矩跳过要模型的步——别让 work 夜照样对一整天叫 14B。
+  if (wm) push('causal_link', { ok: true, skipped: 'work' })
+  else try { push('causal_link', await causalLinkStep(db, aid, { opt })) } catch (e) { push('causal_link', { ok: false, error: String((e && e.message) || e).slice(0, 120) }) }
 
   // ⑮ 关系余量结算：默认关；同方向攒够 3 条才小步动一次三轴。
   try {

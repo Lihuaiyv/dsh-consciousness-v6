@@ -431,15 +431,19 @@ export function triageText(B, scope, { firstChars = 150 } = {}) {
 export function parseTriage(raw, maxN, maxPicks = SCOPE.maxPicks) {
   const j = parseJson(raw)
   if (!j || (!Array.isArray(j.picks) && j.new_line === undefined)) return null
+  const rawPicks = Array.isArray(j.picks) ? j.picks : []
   const picks = []
   const seen = new Set()
-  for (const p of Array.isArray(j.picks) ? j.picks : []) {
+  for (const p of rawPicks) {
     const n = Number(p && p.n)
     if (!Number.isInteger(n) || n < 1 || n > maxN || seen.has(n)) continue
     seen.add(n)
     picks.push({ n, rel: String((p && p.rel) || '').toLowerCase() })
     if (picks.length >= maxPicks) break
   }
+  // 2026-12-08（竖审 P1-9）：模型真挑了几条、但编号全越界/非法 → 当失败（null），
+  // 不能当「没挑出」记 done——那几对就永远不判了。
+  if (rawPicks.length > 0 && picks.length === 0) return null
   return { picks, newLine: !!j.new_line }
 }
 
@@ -488,6 +492,15 @@ export const markDone = (db, id, payload = {}, rubric = RUBRIC) => flagSet(db, f
 export const failCount = (db, id, rubric = RUBRIC) => Number(flagGet(db, fkey('fail', rubric, id))) || 0
 export const bumpFail = (db, id, rubric = RUBRIC) => { const n = failCount(db, id, rubric) + 1; flagSet(db, fkey('fail', rubric, id), n); return n }
 
+/** 2026-12-08（竖审 P1-4）：件的「内容指纹」——重切沿用 id 但内容（end_at/summary）可能变了，
+ *  done 账里存一份，判前比对；变了就重判（否则内容变了永不重判）。 */
+export const eventSig = (B) => sha([String((B && B.end_at) || ''), String((B && B.summary) || '').slice(0, 200)])
+const donePayload = (db, id, rubric = RUBRIC) => {
+  const v = flagGet(db, fkey('done', rubric, id))
+  if (v == null) return null
+  try { return JSON.parse(v) } catch { return {} }
+}
+
 /* ---------------- 写一行 ---------------- */
 
 /** 一对件（无序）在 level 0 上的行。onlyLive=true 只看没封口的。 */
@@ -521,7 +534,9 @@ const jsonReason = (o) => JSON.stringify({ why: '', side: '', frag: '', cf: null
  * verify：核验结果；cf：undefined（不适用）/ null（反事实没给出可用输出）/ {still}。
  */
 export function buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso, aid }) {
-  const base = { agent_id: aid, level: 0, judge, created_at: nowIso, updated_at: nowIso, valid_from: String(A.end_at) > String(B.end_at) ? A.end_at : B.end_at, valid_to: null, resolution: null }
+  // 2026-12-08（竖审 P2）：valid_from = 较晚那件（B）的 end_at——B 一定晚于 A（judgeEvent 挡了 A>=B），
+  // 用 max(A.end_at,B.end_at) 在两件时间重叠时会偏。
+  const base = { agent_id: aid, level: 0, judge, created_at: nowIso, updated_at: nowIso, valid_from: String(B.end_at), valid_to: null, resolution: null }
   const mk = (kind, status, extra) => {
     const o = orient(kind, extra.arrow, A.id, B.id) || { from: A.id, to: B.id, direction: 'both' }
     return {
@@ -553,6 +568,12 @@ export function buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso
       return mk(kind, 'candidate', { ...common, reason: { ...rs, verify: 'ok', uses: 'miss' } })
     }
     const usesFrag = uses && uses.frag ? { uses_frag: uses.frag, uses_text: uses.evidence } : {}
+    // 2026-12-08（竖审 P1-2）：direction='uncertain' 的因果边现在读口一条都不认（只认 forward / related），
+    // 写了读不到还占因果入度——按设计原话「读时只当有关」降成 related weak；共同对象站不住就只留 candidate。
+    if (String(judged.arrow) === 'unknown') {
+      if (shared && shared.ok) return mk('related', 'weak', { ...common, arrow: 'unknown', reason: { ...rs, verify: 'ok', shared: shared.text, note: 'uncertain->related', also: [kind] } })
+      return mk(kind, 'candidate', { ...common, reason: { ...rs, verify: 'ok', note: 'uncertain' } })
+    }
     if (cf === null) return mk(kind, 'candidate', { ...common, reason: { ...rs, ...usesFrag, cf: null, verify: 'ok', note: 'cf-unavailable' } })
     if (cf && cf.still) {
       // 反事实（可选，默认不开）：没有 A，B 照样会这样 → 不是因，降成 related（弱边），原关系记进 also
@@ -602,7 +623,10 @@ export function writeRow(db, aid, row, { nowIso }) {
     }
     if (capped) r = { ...row, status: 'candidate', reason: row.reason.replace(/"sealed":null/, '"sealed":null,"capped":true') }
   }
-  for (const l of live) sealRow(db, l.id, 'rejudged', nowIso)
+  // 2026-12-08（竖审 P1-5）：换版本重判时，新行不是 confirmed/weak（candidate/rejected）就先封旧行的话，
+  // 原来读得到的 confirmed 会丢。只有新行真能读时才封旧行。
+  const keepOldReadable = !(row.status === 'confirmed' || row.status === 'weak')
+  if (!keepOldReadable) for (const l of live) sealRow(db, l.id, 'rejudged', nowIso)
   try {
     db.prepare(`INSERT INTO event_edges(id,agent_id,from_id,to_id,kind,direction,pull,level,confidence,evidence,reason,status,resolution,judge,valid_from,valid_to,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -618,8 +642,10 @@ export function writeRow(db, aid, row, { nowIso }) {
 /** 走本地唯一通道的 complete（夜间整理块，最低优先级）。测试里传假的。 */
 export function localCompleteFor(db) {
   return async ({ system, text, maxTokens = 300, timeoutMs = 120000, label = 'causal:link' }) => {
-    const { localComplete } = await import('./local_llm.js')
-    const out = await localComplete(db, { system, text, maxTokens, timeoutMs, temperature: 0.1, priority: 7, block: 'night', label })
+    const { localComplete, LOCAL_PRIORITY } = await import('./local_llm.js')
+    // 2026-12-08（竖审 P2-5）：优先级别在调用点写死数字，走 queue_policy 定的取值。
+    const pri = LOCAL_PRIORITY && Number.isFinite(LOCAL_PRIORITY.night) ? LOCAL_PRIORITY.night : LOCAL_PRIORITY.normal
+    const out = await localComplete(db, { system, text, maxTokens, timeoutMs, temperature: 0.1, priority: pri, block: 'night', label })
     return typeof out === 'string' ? out : String((out && out.text) || '')
   }
 }
@@ -672,16 +698,25 @@ export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = ju
 export async function judgeEvent(db, aid, B, { complete, judge = judgeTag(), params = {}, nowIso = new Date().toISOString(), canContinue = null, cf = false } = {}) {
   if (typeof complete !== 'function') throw new Error('judgeEvent 需要注入 complete')
   const out = { id: B.id, calls: 0, scope: 0, capped: false, picks: 0, wrote: [], newLine: false }
-  if (isDone(db, B.id)) return { ...out, skipped: 'done' }
+  // 2026-12-08（竖审 P1-4）：done 账里存了内容指纹；指纹变了（重切更新过内容）就重判，否则跳过。
+  const done = donePayload(db, B.id)
+  if (done) {
+    if (done.sig === eventSig(B)) return { ...out, skipped: 'done' }
+    try { db.prepare('DELETE FROM flags WHERE key=?').run(fkey('done', RUBRIC, B.id)) } catch { /* 清不掉就继续判 */ }
+  }
   if (failCount(db, B.id) >= FAIL_MAX) return { ...out, skipped: 'failed-out' }
   const fail = (step) => ({ ...out, failed: step, attempts: bumpFail(db, B.id) })
 
   const scope = buildScope(db, aid, B, { params })
   out.scope = scope.n
   out.capped = scope.capped
-  if (!scope.n) { markDone(db, B.id, { picks: 0, wrote: 0, root: true }); return { ...out, newLine: true } }
+  const fragsB0 = fragmentsOf(db, aid, B.id)
+  // 2026-12-08（竖审 P2-6）：范围非空、但这件一条碎片都没有（真库有 4 件）——写不出证据，
+  // 记 fail（不记 done），等数据补齐或人工看，别写成「判过了」。
+  if (scope.n && !fragsB0.length) return fail('no-fragments')
+  if (!scope.n) { markDone(db, B.id, { picks: 0, wrote: 0, root: true, sig: eventSig(B) }); return { ...out, newLine: true } }
 
-  const fragsB = fragmentsOf(db, aid, B.id)
+  const fragsB = fragsB0
   const fu = fragsB.find((f) => f.role === 'user')
   const tx = triageText({ ...B, firstUser: fu && fu.text }, scope)
   const rawT = await call(complete, { system: TRIAGE_SYS, text: tx.text, maxTokens: 300, label: 'causal:triage' })
@@ -715,17 +750,18 @@ export async function judgeEvent(db, aid, B, { complete, judge = judgeTag(), par
   }
   // 「新起一条线」= 没连上任何读得到的边（confirmed / weak）
   out.newLine = !out.wrote.some((w) => w.status === 'confirmed' || w.status === 'weak')
-  markDone(db, B.id, { picks: out.picks, pairs: out.pairs, wrote: out.wrote.length })
+  markDone(db, B.id, { picks: out.picks, pairs: out.pairs, wrote: out.wrote.length, sig: eventSig(B) })
   return out
 }
 
-/** 判一天：按 start_at 先后逐件。 */
+/** 判一天：按 start_at 先后逐件；封口的件（status='closed'）不判。 */
 export async function judgeDay(db, aid, day, opt = {}) {
-  const rows = db.prepare('SELECT id, session_id, day, start_at, end_at, title, summary, quotes, cues, status, extra FROM events_v2 WHERE agent_id=? AND day=? ORDER BY start_at').all(aid, day)
+  const rows = db.prepare("SELECT id, session_id, day, start_at, end_at, title, summary, quotes, cues, status, extra FROM events_v2 WHERE agent_id=? AND day=? AND COALESCE(status,'')<>'closed' ORDER BY start_at").all(aid, day)
   const sum = { day, events: rows.length, judged: 0, skipped: 0, failed: 0, stopped: false, calls: 0, wrote: 0, byKind: {}, byStatus: {} }
   for (const B of rows) {
     if (opt.canContinue && !opt.canContinue()) { sum.stopped = true; break }
     const r = await judgeEvent(db, aid, B, opt)
+    try { refreshTickLock(db, opt.lockToken) } catch { /* 续不上就等它过期 */ }
     sum.calls += r.calls || 0
     if (r.skipped) { sum.skipped++; continue }
     if (r.failed) { sum.failed++; continue }
@@ -744,8 +780,13 @@ export function daysToJudge(db, aid, { today, limit = 3, intra = false } = {}) {
   const out = []
   for (const d of days) {
     if (today && d >= today) continue
-    if (!flagGet(db, 'events.cut.v2.' + d + '.doneAt')) continue
-    const ids = db.prepare('SELECT id FROM events_v2 WHERE agent_id=? AND day=?').all(aid, d).map((r) => r.id)
+    // 2026-12-08（竖审 P0-2）：回填的 21 天没盖 `doneAt`（回填脚本直接 writeEventsV2），
+    // 以前一律跳过 → 903 件（69%）永不判。旧天（早于今天）只要真有件就放行；今天/以后仍只认 doneAt。
+    if (!flagGet(db, 'events.cut.v2.' + d + '.doneAt')) {
+      const n = db.prepare('SELECT COUNT(*) n FROM events_v2 WHERE agent_id=? AND day=?').get(aid, d).n
+      if (!n) continue
+    }
+    const ids = db.prepare("SELECT id FROM events_v2 WHERE agent_id=? AND day=? AND COALESCE(status,'')<>'closed'").all(aid, d).map((r) => r.id)
     const linkPending = ids.some((id) => !isDone(db, id) && failCount(db, id) < FAIL_MAX)
     // 件内打开时：之前判完的天也要补跑件内（只算够格、没判过、没失败用尽的件）
     const intraPending = !linkPending && intra && ids.some((id) => !isIntraDone(db, id) && intraFails(db, id) < FAIL_MAX && intraEligible(fragmentsOf(db, aid, id)))
@@ -762,9 +803,13 @@ export function daysToJudge(db, aid, { today, limit = 3, intra = false } = {}) {
  * 封口 sealed='dangling'。返回封了几条。
  */
 export function sweepDangling(db, aid, { nowIso = new Date().toISOString() } = {}) {
+  // 2026-12-08（竖审 P1-3）：端点「还在但已经封口（status='closed'）」的边也算悬空——重切后旧件被标 closed，
+  // 边还指着它，读口会带到幽灵件。一起封口，sealed='closed-endpoint'。
   const rows0 = db.prepare(`SELECT e.id FROM event_edges e WHERE e.agent_id=? AND e.level=0 AND e.valid_to IS NULL
     AND (NOT EXISTS (SELECT 1 FROM events_v2 v WHERE v.id=e.from_id AND v.agent_id=e.agent_id)
-      OR NOT EXISTS (SELECT 1 FROM events_v2 v WHERE v.id=e.to_id AND v.agent_id=e.agent_id))`).all(aid)
+      OR NOT EXISTS (SELECT 1 FROM events_v2 v WHERE v.id=e.to_id AND v.agent_id=e.agent_id)
+      OR EXISTS (SELECT 1 FROM events_v2 v WHERE v.id=e.from_id AND v.agent_id=e.agent_id AND COALESCE(v.status,'')='closed')
+      OR EXISTS (SELECT 1 FROM events_v2 v WHERE v.id=e.to_id AND v.agent_id=e.agent_id AND COALESCE(v.status,'')='closed'))`).all(aid)
   const rows1 = db.prepare(`SELECT e.id FROM event_edges e WHERE e.agent_id=? AND e.level=-1 AND e.valid_to IS NULL
     AND (NOT EXISTS (SELECT 1 FROM fragments f WHERE f.id=e.from_id)
       OR NOT EXISTS (SELECT 1 FROM fragments f WHERE f.id=e.to_id)
@@ -869,7 +914,10 @@ export async function judgeIntra(db, aid, B, { complete, judge = judgeTag(), now
       const fa = frags[t.from], fb = frags[t.to]
       const pairKey = [fa.id, fb.id].sort().join('|')
       if (used.has(pairKey)) continue
-      const dup = db.prepare(`SELECT id FROM event_edges WHERE agent_id=? AND level=-1 AND valid_to IS NULL AND ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?))`).get(aid, fa.id, fb.id, fb.id, fa.id)
+      // 2026-12-08（竖审 P1-6）：件内查重也按判词版本——以前换 rubric 后账重开、逐件重调模型，
+      // 但查重不看版本，新边一条都写不进去（白跑一遍）。
+      const dup = db.prepare(`SELECT id FROM event_edges WHERE agent_id=? AND level=-1 AND valid_to IS NULL
+        AND ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?)) AND judge LIKE ?`).get(aid, fa.id, fb.id, fb.id, fa.id, '%@' + RUBRIC)
       if (dup) continue
       used.add(pairKey)
       const ev = strip(t.evidence)
@@ -896,11 +944,12 @@ export async function judgeIntra(db, aid, B, { complete, judge = judgeTag(), now
 
 /** 判一天的件内转折：只跑够格的件；让路 / 失败照 judgeEvent 的规矩。 */
 export async function judgeIntraDay(db, aid, day, opt = {}) {
-  const rows = db.prepare('SELECT id, session_id, day, start_at, end_at, title, summary, status, extra FROM events_v2 WHERE agent_id=? AND day=? ORDER BY start_at').all(aid, day)
+  const rows = db.prepare("SELECT id, session_id, day, start_at, end_at, title, summary, status, extra FROM events_v2 WHERE agent_id=? AND day=? AND COALESCE(status,'')<>'closed' ORDER BY start_at").all(aid, day)
   const sum = { day, events: rows.length, judged: 0, skipped: 0, failed: 0, stopped: false, calls: 0, wrote: 0 }
   for (const B of rows) {
     if (opt.canContinue && !opt.canContinue()) { sum.stopped = true; break }
     const r = await judgeIntra(db, aid, B, opt)
+    try { refreshTickLock(db, opt.lockToken) } catch { /* 续不上就等它过期 */ }
     sum.calls += r.calls || 0
     if (r.skipped) { sum.skipped++; continue }
     if (r.failed) { sum.failed++; continue }
@@ -918,3 +967,56 @@ export function intraEdgesOf(db, aid, eventId) {
       AND e.to_id IN (SELECT fragment_id FROM event_members WHERE event_id=?)
     ORDER BY ABS(e.pull) * e.confidence DESC`).all(aid, eventId, eventId)
 }
+
+/* ---------------- tick 互斥（W4：夜间管线与后台 worker 共用一份锁） ---------------- */
+
+const LOCK_KEY = 'event.causal.link.busy'
+
+/**
+ * 拿「判边 tick」的锁：worker（每 30 分钟）和夜间管线（每一步）都会判边，
+ * 两个入口同一天同时跑会重复调模型（done 账要等判完才写）。用 flags 里一把带过期的锁互斥。
+ * 返回 true = 拿到；false = 别人正在跑（或锁没释放、等过期）。
+ */
+export function acquireTickLock(db, { by = 'tick', ttlMs = 30 * 60e3 } = {}) {
+  try {
+    const cur = flagGet(db, LOCK_KEY)
+    if (cur) {
+      try {
+        const o = JSON.parse(cur)
+        if (o && Number(o.at) && Date.now() - Number(o.at) < ttlMs) return null
+      } catch { /* 坏锁当过期 */ }
+    }
+    // 2026-12-08（横审 P1-1）：锁要有归属 token——release/refresh 只动自己的锁，
+    // 否则旧持有者收尾时会把新持有者的锁删掉（或给别人的锁续命）。
+    const token = Math.random().toString(36).slice(2, 10)
+    flagSet(db, LOCK_KEY, JSON.stringify({ by: String(by), at: Date.now(), token }))
+    return token
+  } catch { return null }
+}
+
+export function releaseTickLock(db, token) {
+  if (!token) return
+  try {
+    const cur = flagGet(db, LOCK_KEY)
+    if (!cur) return
+    const o = JSON.parse(cur) || {}
+    if (o.token !== token) return
+    db.prepare('DELETE FROM flags WHERE key=?').run(LOCK_KEY)
+  } catch { /* 放不掉下次等过期 */ }
+}
+
+/** 续期：判边可能跑很久（一天几十件），每件判完把锁的 at 往前推，别让 30 分钟过期后另一个入口挤进来。
+ *  只续自己那把（token 对得上）；token 缺省 = 不续（避免给别人的锁续命）。 */
+export function refreshTickLock(db, token) {
+  if (!token) return
+  try {
+    const cur = flagGet(db, LOCK_KEY)
+    if (!cur) return
+    const o = JSON.parse(cur) || {}
+    if (o.token !== token) return
+    flagSet(db, LOCK_KEY, JSON.stringify({ by: String(o.by || 'tick'), at: Date.now(), token }))
+  } catch { /* 续不上就等它过期 */ }
+}
+
+export const tickLockKey = LOCK_KEY
+
