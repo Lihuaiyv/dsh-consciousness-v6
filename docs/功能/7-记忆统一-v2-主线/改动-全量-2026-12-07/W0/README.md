@@ -114,3 +114,4 @@
   - `backfill_marks`：`source`/`kind` 比较全加 `COALESCE`（NULL 行不再漏标）；`isTemplateRepeat` 加 agent 作用域（别的 agent 的同一句不会闸掉这次补写）。
   - `check-backfill-marks`：空/纯空白句不算模板组（与写侧一致），阈值从 `backfill_marks` 导出复用。
   - `repro-m02 --live` 改用 `node:sqlite` readOnly（原来 `openDb` 会建表/备份，与「只读」相反）。
+- **补写进程收尾（2026-12-08 16:00）**：`scratch/fill-real.mjs` 从 13:45 起一直在跑（旧代码、没有同文闸），主人点头后停掉（PID 18160）；停前备份 `scratch/backup/app-before-template-mark2.db`；再跑 `node scratch/fill-real.mjs --mark-template` 收尾——`plan` 来源补 `backfill` 73 行、`affair` 标废 18 组 / 23 行。收尾后 `check-backfill-marks` 2/2：`source=user` 0、未标废模板组 0（plan / affair）。补写行总量：plan backfill 12,273 + template 408；affair backfill 21,237 + template 494。
