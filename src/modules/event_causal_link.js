@@ -305,7 +305,7 @@ export function buildScope(db, aid, B, { tMs = null, params = {} } = {}) {
     else { cur.score = Math.max(cur.score, score); cur.src.add(src) }
   }
 
-  // ① 同会话紧邻的前一件
+  // ① 同会话紧邻的前一件（r9 扩到前两件的实验在金标上 B1/B2 都降，已回滚到 r8）
   if (B.session_id) {
     for (let i = earlier.length - 1; i >= 0; i--) {
       if (earlier[i].session_id === B.session_id) { addEntry(earlier[i].id, 1, 'session'); break }
