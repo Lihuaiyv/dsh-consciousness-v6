@@ -23,7 +23,7 @@ import { looksNonHuman } from '../algo/appraise.js'
 import { rebuildMemoryFts as rebuildMemoryFtsRows } from './memory_fields.js'
 import {
   weekday, diaryContext, diaryTone, diaryOpening, normalizeDiaryText, isPromptEcho, bodyLength,
-  buildDiaryV2, diaryParams,
+  buildDiaryV2, buildDiaryShort, diaryParams,
 } from './diary.js'
 
 export { weekday, diaryContext, diaryTone, normalizeDiaryText, isPromptEcho } from './diary.js'
@@ -574,7 +574,8 @@ export function sessionBridge(db, aid, opt = {}) {
   try {
     const has = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='affair_rows'").get()
     if (has) {
-      const a = db.prepare('SELECT at, day, text FROM affair_rows WHERE agent_id=? ORDER BY at DESC LIMIT 1').get(aid)
+      // 2026-12-08（W0#2 读侧）：最新一条若是补写的模板行，不该当「上次到哪儿」——跳过它取最近的真实事。
+      const a = db.prepare("SELECT at, day, text FROM affair_rows WHERE agent_id=? AND COALESCE(kind,'')<>'backfill-template' ORDER BY at DESC LIMIT 1").get(aid)
       const txt = String((a && a.text) || '').replace(/^·\s*/gm, '').replace(/\s+/g, ' ').trim()
       if (txt) {
         const t = Date.parse(a.at)
@@ -647,6 +648,8 @@ const AFFECT_ZH = {
  * （diary-replay、feel 脚本、老测试在用），不是第二个生产写手。
  */
 export async function buildDiary(db, aid, day, opt = {}) {
+  // 2026-12-08（W2#6）：短版入口——不调模型，件标题 + 摘要拼；由调用方显式传 short 才走。
+  if (opt.short === true) return buildDiaryShort(db, aid, day, opt)
   const useV1 = opt.v1 === true || !diaryParams(db, aid).v2
   if (useV1) return buildDiaryV1(db, aid, day, opt)
   return buildDiaryV2(db, aid, day, opt)
@@ -823,6 +826,9 @@ export function recentDiaryLines(db, aid, days = 3, maxChars = 200) {
     if (isDowngraded(refs, r.day)) return '- ' + `〔日记 ${r.day}｜这天有一部分已经不说了〕`
     const nEp = Array.isArray(refs.episodes) ? refs.episodes.length : 0
     const nFact = Array.isArray(refs.facts) ? refs.facts.length : 0
+    // 2026-12-08（竖审）：短版日记只有 refs.events（指件），没有 fragments——以前这里不数件，
+    // 注入行就只剩「〔日记 日期〕」没有可追溯标记。件也照「N 件事」列。
+    const nEv = Array.isArray(refs.events) ? refs.events.length : 0
     // 2026-12-08（竖审）：W2 起 refs.fragments 是数组，老的 rules 篇还是数字——两种都要认，否则新日记「N 段原文」恒 0。
     const nFrag = Array.isArray(refs.fragments) ? refs.fragments.length : (Number(refs.fragments) || 0)
     const body = String(r.text || '').split('\n').slice(1).join(' ').trim()
@@ -830,6 +836,7 @@ export function recentDiaryLines(db, aid, days = 3, maxChars = 200) {
     const sum = trim(rawSum, maxChars)
     // 标记只列真有的：0 段原文不写成「0 段原文」，那看着像坏账。
     const parts = []
+    if (nEv) parts.push(`${nEv} 件事`)
     if (nFrag) parts.push(`${nFrag} 段原文`)
     if (nEp) parts.push(`${nEp} 纪要`)
     if (nFact) parts.push(`${nFact} 记忆`)

@@ -224,9 +224,10 @@ export function buildMaterial(db, aid, text = '', { quotes = MATERIAL_QUOTES, su
     // 影子表的 frame_json.summary 是每轮当时存的、会被事层覆盖；历史行才是前置的真出处。
     let fromRows = []
     try {
+      // 2026-12-08（W0#2 读侧）：排除补写脚本复述的模板行（kind='backfill-template'）。
       fromRows = cid
-        ? db.prepare('SELECT text FROM affair_rows WHERE agent_id=? AND conversation_id=? ORDER BY rowid DESC LIMIT ?').all(aid, cid, Math.max(1, summaries))
-        : db.prepare('SELECT text FROM affair_rows WHERE agent_id=? ORDER BY rowid DESC LIMIT ?').all(aid, Math.max(1, summaries))
+        ? db.prepare("SELECT text FROM affair_rows WHERE agent_id=? AND conversation_id=? AND COALESCE(kind,'')<>'backfill-template' ORDER BY rowid DESC LIMIT ?").all(aid, cid, Math.max(1, summaries))
+        : db.prepare("SELECT text FROM affair_rows WHERE agent_id=? AND COALESCE(kind,'')<>'backfill-template' ORDER BY rowid DESC LIMIT ?").all(aid, Math.max(1, summaries))
     } catch { fromRows = [] } // 老库/内存库没有这张表
     if (fromRows.length) {
       // 查询是新的在前。翻成从旧到新再推进去。

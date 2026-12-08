@@ -92,3 +92,25 @@
 - 门禁：<n>/<n>
 - 退路：<开关或回滚点>
 ```
+
+## W0#7 · M-02 复现脚本（2026-12-08 13:50）
+
+- 脚本：`scratch/w0/repro-m02.mjs`（不改代码，只对照旧规则与现行 `appendTurn`）。
+- 复现：旧查重规则（有 `turn_id` 时只看 agent/session/role/turn_id，不看 `text`）在临时库上稳定复现「同轮用户第二句被判重放、不落碎片」——同轮第二句 `duplicate=true`，碎片只有 1 条。
+- 现行：同一路径两句都留（2 条）；同轮同文本重放仍只算一条。
+- 数字：**3 / 3**；`--live` 可只读真库看历史余量（W2 补缺后已为 0，查询改用轻量口径）。
+- 退路：脚本在 scratch，不进生产代码。
+
+## W0#2 · 补写脚本善后（2026-12-08 13:48）
+
+- 标废（不删）：真库 `plan` 同文模板 **14 组 / 408 行** → `source='backfill-template'`；`affair_rows` **16 组 / 471 行** → `kind='backfill-template'`；其余补写行来源如实 `source='backfill'`（**12,200 行**不再冒充 `'user'`）。
+- 闸：`scratch/fill-real.mjs` 再跑前，同一句已出现 ≥3 次就不再写新行（`src/modules/backfill_marks.js` 的 `isTemplateRepeat`）。
+- 登记：`src/ports/ownership.js` 注释登记脚本入口；`scripts/check-local-gateway.mjs` 加一条「fill-real 走 exp-call（/local/exp）」。
+- 验收：`node scripts/check-backfill-marks.mjs` → `source=user` **0**、未标废模板组 **0**（plan / affair 两张表）。
+- 备份：`scratch/backup/app-before-template-mark.db`；再跑脚本仍必须先问主人。
+- 退路：只改 `plan.source` / `affair_rows.kind` 两个标记列，回滚 = 改回原值；行数与正文未动。
+- **判官修（2026-12-08 14:05）**：
+  - 读侧补过滤：`diary.collectCandidates`、`affect_v4_shadow` 的事行回读、`archive.sessionBridge` 的「上次」都加 `COALESCE(kind,'')<>'backfill-template'`——标废行不再被当正常行用。
+  - `backfill_marks`：`source`/`kind` 比较全加 `COALESCE`（NULL 行不再漏标）；`isTemplateRepeat` 加 agent 作用域（别的 agent 的同一句不会闸掉这次补写）。
+  - `check-backfill-marks`：空/纯空白句不算模板组（与写侧一致），阈值从 `backfill_marks` 导出复用。
+  - `repro-m02 --live` 改用 `node:sqlite` readOnly（原来 `openDb` 会建表/备份，与「只读」相反）。

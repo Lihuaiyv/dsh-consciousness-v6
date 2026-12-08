@@ -148,3 +148,18 @@
 - 测试：test/w2-*.test.mjs
 - 门禁：<n>/<n>
 ```
+
+## W2#6 · 日记短版与 version（2026-12-08 13:52）
+
+- 短版：`buildDiaryShort`（不调模型，当天「件」的标题 + 摘要拼；`source='short'`，refs 仍是 v2，`refs.write.variant='short'`）；入口 `buildDiary({short:true})`。
+- 原版：`buildDiaryV2` 的 `refs.write` 加 `variant:'full'`；短版与原版共用 `diaries.version` 链（重写 +1，`version_from` 记旧版，`rewritten_from` 记旧 source——素材卡 → 短版也能看见）。
+- 开关：`memory.diary.short.work`（默认 `off`；开 = 工作模式日写短版，日常日仍原版），已登记 `kernel.js` PARAMS，nightly 日记步读它。
+- 测试：`test/w2-diary-version.test.mjs` **12 / 12**（短版写入 / version 递增 / 入口 / 共用版本链 / 没有件返回 null）；同时补登记 `test/w2-diary-refs.test.mjs` 进 `gate-counts.json`（原来漏登记）。
+- 退路：开关 off 即回旧行为；短版只写「当天还没写日记」的格子。
+- **判官修（2026-12-08 14:05）**：
+  - 短版正文只取情绪标签（「愉悦」），不再写成「愉悦，强度 0.72」；
+  - 短版写成功后 `clearPending`，不会留在待补队列下一晚重写；
+  - 素材卡 `refs.write` 补成与 full/short 同形（`variant:'stub'`）；
+  - nightly 的 `memory.diary.short.work` 只对**当天**生效（补写过去的日子不拿今天的 agents.mode 套）；
+  - 注入 trace 加数 `refs.events`：短版日记在提示里显示「N 件事」，不再只剩日期。
+- **仍欠**：短版没有「升级成原版」的路径（`repairOldDiaries` 只修 rules/stub）；`refs.write.variant` 只有写、没有读口；force 重写只留 version 号、不保留旧正文（diaries 无历史表）。这三条都是口径问题，先登记不另加表。

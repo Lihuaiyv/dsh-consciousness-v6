@@ -376,8 +376,10 @@ export function collectCandidates(db, aid, day) {
   } catch { /* 老库没有 episodes */ }
   /* 2026-11-22：日记也读事行表（每轮追加的一句「事」），按天取；没有不影响老路。 */
   try {
+    // 2026-12-08（W0#2 读侧）：补写脚本写出的同文模板行已标 kind='backfill-template'，
+    // 读口必须排除——否则标废只在库里、日记仍会读到 14B 复述的模板句。
     const affairs = db.prepare(`SELECT id, conversation_id, at, text FROM affair_rows
-      WHERE agent_id=? AND day=? ORDER BY at ASC`).all(aid, d)
+      WHERE agent_id=? AND day=? AND COALESCE(kind,'')<>'backfill-template' ORDER BY at ASC`).all(aid, d)
     for (const a of affairs) {
       const txt = String(a.text || '').trim()
       if (!txt) continue
@@ -1300,7 +1302,7 @@ export async function buildDiaryV2(db, aid, day, opt = {}) {
       facts: flatScenes.filter((s) => s.kind === 'fact').map((s) => s.id),
       fragments: [],
       scenes: flatScenes.map((s) => ({ id: s.id, title: clip(s.title, 40) })),
-      write: { rewritten_from: old ? old.source : null, version_from: old ? Number(old.version) : 0 },
+      write: { variant: 'full', rewritten_from: old ? old.source : null, version_from: old ? Number(old.version) : 0 },
     }),
     source: 'model',
     late: Number(opt.late) === 1 ? 1 : 0,
@@ -1309,6 +1311,66 @@ export async function buildDiaryV2(db, aid, day, opt = {}) {
   const saved = upsertDiary(db, aid, d, row)
   clearPending(db, aid, d)
   return { ...saved, skipped: false, scenes: writeMeta.scenes, select: picked.select }
+}
+
+/**
+ * 短版日记（2026-12-08，W2#6）：不调模型，用当天「件」的标题 + 摘要拼一篇骨架。
+ * 用于工作模式 / 模型额度紧的夜晚（Q8：工作日走短版，日常日走原版）。
+ * 与 buildDiaryV2 共用同一张 diaries 表和同一套 upsertDiary：
+ *   - source='short'，version 跟着重写次数递增（与「原版」同一条版本链）；
+ *   - refs 仍是 v2 形状，write.variant 记 'short' / 'full'，重写时 version_from 记旧版。
+ * 没有件（当天还没切）就返回 null，不写空篇。
+ */
+export function buildDiaryShort(db, aid, day, opt = {}) {
+  const d = String(day || dayOf(now()))
+  const old = db.prepare('SELECT * FROM diaries WHERE agent_id=? AND day=?').get(aid, d)
+  if (old && opt.force !== true) return { ...old, skipped: true }
+  const cands = collectCandidates(db, aid, d)
+  const events = (cands || []).filter((c) => String(c.id || '').startsWith('ev2_'))
+  if (!events.length) return null
+  const ctx = diaryContext(db, aid, d)
+  const mood = ctx.affect ? `${ctx.affect.label} ${Number(ctx.affect.intensity).toFixed(2)}` : null
+  // 正文只取情绪标签（「愉悦」）；强度留给 context/mood 列，别把「愉悦，强度 0.72」写进日记。
+  const moodZh = mood && ctx.affect ? `${moodZhOf(ctx).split('，')[0]}` : ''
+  const rows = events.slice(0, 8).map((c) => {
+    const title = clip(c.title, 30) || clip(c.summary, 30)
+    const gist = clip(c.summary, 60)
+    return gist && gist !== title ? `· ${title}：${gist}` : `· ${title}`
+  }).filter((l) => l !== '· ')
+  const text = [
+    `${d} ${weekday(d)}`,
+    '',
+    rows.join('\n'),
+    '',
+    moodZh ? `到收尾的时候，心里是${moodZh}。` : '',
+  ].filter((s) => s !== null).join('\n').trim()
+  if (!text) return null
+  const row = {
+    text,
+    mood,
+    highlights: JSON.stringify(events.map((c) => clip(c.title, 30)).filter(Boolean).slice(0, 4)),
+    refs: JSON.stringify({
+      v: 2, day: d,
+      events: events.map((c) => c.id),
+      episodes: [], facts: [], fragments: [], scenes: [],
+      write: {
+        v: 2, variant: 'short', source: 'short',
+        reason: opt.reason || 'work_mode',
+        rewritten_from: old ? old.source : null,
+        version_from: old ? Number(old.version) : 0,
+      },
+    }),
+    source: 'short',
+    late: Number(opt.late) === 1 ? 1 : 0,
+    context: JSON.stringify({
+      ...ctx,
+      write: { v: 2, variant: 'short', source: 'short', characters: bodyLength(text) },
+    }),
+  }
+  const saved = { ...upsertDiary(db, aid, d, row), skipped: false }
+  // 写成功就清掉这天的待补：否则短版会留在 diary_pending，下一晚又整篇重写。
+  clearPending(db, aid, d)
+  return saved
 }
 
 /** 素材卡：不是日记，明确标出来；超期才写。 */
@@ -1340,6 +1402,8 @@ export function writeStub(db, aid, day, opt = {}) {
       episodes: cands.filter((c) => c.kind === 'ep' && !String(c.id || '').startsWith('ev2_')).map((c) => c.id),
       facts: cands.filter((c) => c.kind === 'fact').map((c) => c.id),
       fragments: [], scenes: [],
+      // 2026-12-08：三种稿（full / short / stub）共用同一套 write 元数据形状，方便读口统一。
+      write: { v: 2, variant: 'stub', source: 'stub', attempts: Number(opt.attempts) || 0, fail_reason: opt.fail_reason || 'max_attempts' },
     }),
     source: 'stub',
     late: Number(opt.late) === 1 ? 1 : 0,

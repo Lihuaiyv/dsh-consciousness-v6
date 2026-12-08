@@ -229,7 +229,11 @@ export function clampInjection(lines, budget = 800, reservedKeys = []) {
   const src = Array.isArray(lines) ? lines : []
   for (let i = 0; i < src.length; i++) {
     const l = src[i]
-    parts.push(typeof l === 'string' ? l : String((l && l.text) || ''))
+    const t = typeof l === 'string' ? l : String((l && l.text) || '')
+    // 2026-12-08（W3-4 修三）：空行不占位——以前空字符串也 push 进 parts，
+    // 预算按 join('\n') 算还看不出，但 keep/drop 的 key 索引被空行隔开，trimBlock 找行也会错位。
+    if (!String(t).trim()) continue
+    parts.push(t)
     keys.push(typeof l === 'string' ? '#' + i : String(l && l.key != null ? l.key : '#' + i))
   }
   const dropped = []
@@ -366,6 +370,7 @@ export function clampInjection(lines, budget = 800, reservedKeys = []) {
   if (total() > cap) {
     const bodyOnly = parts.filter((l, i) => !isReservedIdx(i)).join('\n')
     const reserveOnly = parts.filter((l, i) => isReservedIdx(i)).join('\n')
+    // 硬截断：留 1 个字符给省略号，bodyCut = cap*2-1 字 + '…' → 估算正好 cap token。
     const bodyCut = bodyOnly.slice(0, Math.max(0, cap * 2 - 1)).replace(/\s+$/, '') + '…'
     text = reserveOnly ? reserveOnly + '\n' + bodyCut : bodyCut
     // 硬截断后整段都不可信，所有带 key 的行都不落账。
@@ -374,4 +379,13 @@ export function clampInjection(lines, budget = 800, reservedKeys = []) {
   }
   const kept = new Set(keys.filter((k) => !removed.has(k)))
   return { text, tokens: est(text), dropped, kept, removed }
+}
+
+/**
+ * 2026-12-08（W3-4）：注入收口的唯一入口。
+ * 网页壳（consciousnessBlock）和外部通道（buildInjection）都走这里，
+ * 空行过滤、token 预算、单开额度（feelguide）只有一份实现。
+ */
+export function finishInjection(lines, budget = 800, reservedKeys = []) {
+  return clampInjection(lines, budget, reservedKeys)
 }

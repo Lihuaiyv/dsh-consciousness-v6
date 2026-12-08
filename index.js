@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 import { openDb, openReadOnly, recover, now } from './src/db.js'
 import { handle, sidebarTitle } from './src/api.js'
 import { attachHostLlm } from './src/model.js'
-import { eventsSince, getFlag, setFlag, ingest, applyActiveRules, backupDrill, learnFromTurn, settleProactiveAnswered, clampInjection, appraiseWithEdges, tickOneShadow, applyDriverToDrive, getProactivePrefs, attachContextBlock, closingIntentOf, webSelfRecallLine } from './src/features.js'
+import { eventsSince, getFlag, setFlag, ingest, applyActiveRules, backupDrill, learnFromTurn, settleProactiveAnswered, finishInjection, appraiseWithEdges, tickOneShadow, applyDriverToDrive, getProactivePrefs, attachContextBlock, closingIntentOf, webSelfRecallLine } from './src/features.js'
 // 主动开口零件入口：心跳只认这一个口，不直接碰零件内部
 import { runSpeakTick } from './src/parts/speak/index.js'
 // event 是记账口（kernel.event）：event.inject / qq.bridge.* 这些「到底进没进提示词」的记录全靠它。
@@ -1598,9 +1598,13 @@ let styleLines = []
     // 2026-11-14：末尾这条「收尾核对·必须说一句」已删——它和上面那条硬规则重复，
     // 而且放在最后一行，权重最强，会盖住中间的一切（包括帧）。现在只留中间那一条。
     str(persona, 'style.card') ? '别人给它写的一句话（理想自我，权重低，只作角度，不要逐句复述）：' + str(persona, 'style.card') : '',
+    // 2026-12-08（W3-4 P0 修）：外部通道的 eventLine / backLine 作为带 key 的行并进同一次收口。
+    // 以前 chatReply 在外面再包一次 clampInjection，外层一超预算就把内层已经记账的 proactive 等行丢掉。
+    ...(opts && Array.isArray(opts.extraLines) ? opts.extraLines : []),
   ].filter(Boolean)
 // 每轮注入预算：实例参数 memory.inject.budget（默认 800 token），超了按「先情绪、再记忆」丢。
-  const packed = clampInjection(lines, injectBudgetOf(db, aid, 'memory'), ['feelguide'])
+  // 2026-12-08（W3-4）：收口走唯一入口 finishInjection——和外部通道（buildInjection）同一份实现。
+  const packed = finishInjection(lines, injectBudgetOf(db, aid, 'memory'), ['feelguide'])
   // 只有真的留在最终文本里的行才落账；被丢/被削断的保持原状态，下一轮还能再出现。
   const kept = packed.kept || new Set()
   /* 探针：快照到底有没有进提示词。静默失效比没做更糟——QQ 桥接那次就是靠一条 event 才发现的。
@@ -2882,7 +2886,7 @@ function hostSpec() {
                   }
                 }
               } catch { /* 深翻失败不影响这一轮 */ }
-              // 记忆块的预算是整段注入预算的一半（整段由下面的 clampInjection 按同一个参数收口）。
+              // 记忆块的预算是整段注入预算的一半（整段由下面的 finishInjection 按同一个参数收口）。
               const allBudget = Math.max(200, Math.min(4000, injectBudgetOf(d, aid, 'memory')))
               const memBudget = Math.max(150, Math.min(800, Math.round(allBudget / 2)))
               const packed = packMemoryBlock(d, aid, r.items, memBudget)

@@ -96,8 +96,29 @@
 
 **整体模拟**：`scratch/w3-walkthrough.mjs` **7 / 7**（件出读口、封口不进、planner 影子记账、工具件层活件出/封口排、忘口后两边都不出）。门禁 **2432 / 2432**。
 
-**仍未做**：780 句 top1 命中率（评测集没接）、两壳完整合一（已登记，留 W4 前单独一刀）。
+**仍未做**：780 句 top1 命中率（评测集没接）。两壳合一见下条（2026-12-08 已做）。
 
 ## 记录格式
 
 每步做完追加：改前/改后数字、测试、门禁。
+
+## W3-4 · 两壳合一（2026-12-08 13:53）
+
+- 新模块 `src/modules/injection.js`：`attachContextBlock` / `buildContextBlock` / `buildInjection(ctx, channel)` / `finishInjection`。原来挂在 `features.js` 的 getter 搬到这，两个壳共用同一个 builder。
+- 网页壳：`index.js` 的 `consciousnessBlock` 收口从 `clampInjection(...)` 改走 `finishInjection(...)`（同一份实现，语义不变）。
+- 外部通道：`features.js` 的 `chatReply` 不再自己拼注入块——`eventLine` / `backLine` / `recall` 交给 `buildInjection`，字符截断 `clampContextBlock(promptBudget)` 退出生产路径，和网页壳共用 token 预算表（`memory.inject.budget`）。
+- `clampInjection` 两处修：
+  1. 空行不再占 parts 位置（以前空字符串也 push，`kept` 的 key 与 `trimBlock` 找行会错位）；
+  2. 硬截断保持 `cap*2-1` 字 + 省略号（省略号占 1 字符，按 `cap*2` 会多 1 token——先改超了，被 `exam-inject` 抓回来，已还原并写明原因）。
+- 验收：`test/w3-shell-unify.test.mjs` **9 / 9**（同 ctx 两 channel 文本与预算一致、召回/事件行进块、空行不占位、`finishInjection`≡`clampInjection`、feelguide 单开额度、预算跟随参数）。
+- 整体模拟：`scratch/w0/walkthrough-1208.mjs` **9 / 9**（M-02 / 模板标废 / 日记短版 / 两壳合一一起走）。
+- 退路：`injection.js` 是纯拼装层；回滚 = 恢复 `features.js` 里本地 getter 与 chatReply 旧拼法。
+
+### 横竖审判官修复（2026-12-08 14:05）
+
+- **P0 二次收口**：`buildContextBlock`（→`consciousnessBlock`）内部已经 `finishInjection` 一次并按 kept 记账；`buildInjection` 原来把 body 拆行再收第二次，外层一超预算就丢内层已记账的 `proactive`。修：`consciousnessBlock` 接受 `opts.extraLines`（eventLine / backLine 带 key 并进同一次收口）；`buildInjection` 生产路径原样返回 builder 文本，只留「安全上限截尾」，不再按行丢。
+- **reserved key 失效**：拆文本后 key 变 `#i`，`feelguide` 在外层 matched 不到——随一次收口一起消失。
+- **外部通道预算**：`chatReply` 改用 token 预算后 `qq.prompt_budget` 变摆设（`test/conversations-p2` 实测 1598 > 620）。修：budget = `min(memory.inject.budget, ceil(qq.prompt_budget/2))`，并把该测试补登记进 `gate-counts.json`（原来漏登记，门禁绿但测试是红的）。
+- **sessionId**：外部通道把 `conversationId` 也当 `sessionId` 传入，feel/presence 不再退回全局。
+- **backLine**：去掉尾部 `\n\n`，交给行 join。
+- **测试加强**：`w3-shell-unify` 改成 10 条——builder 桩模拟「内部一次收口 + feelguide 单开」，断言外层原样返回；硬截断用 `## ` 开头行真打到 truncate；松预算下 reserved 行保/普通行丢。

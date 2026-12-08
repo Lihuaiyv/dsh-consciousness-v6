@@ -81,6 +81,19 @@ if (offenders.length) bad.push(...offenders)
   if (warns.length) console.log('提醒：scratch/ 里还有直连 11434 的草稿（不判红，实验请改走 exp-call.mjs）：', warns.slice(0, 6).join(' | '))
 }
 
+// 2026-12-08（W0#2）：补写脚本是已知的「脚本直写真库」入口——登记在这里，确认它走 exp-call（/local/exp）。
+// scratch/ 不入库，文件不在就跳过（别人的工作树里可能没有）。
+{
+  const f = path.join(ROOT, 'scratch', 'fill-real.mjs')
+  if (fs.existsSync(f)) {
+    const txt = fs.readFileSync(f, 'utf8')
+    check('scratch/fill-real.mjs 走 exp-call（/local/exp）', /from '\.\.\/scripts\/lib\/exp-call\.mjs'/.test(txt), '没找到 exp-call import')
+  } else {
+    // scratch/ 不入库：干净工作树没有这个文件也固定输出一条，避免门禁条数随工作树变红。
+    check('scratch/fill-real.mjs 走 exp-call（不在工作树，跳过）', true, '')
+  }
+}
+
 // 参数写死
 check('并发写死 1', GATEWAY.concurrency === 1, GATEWAY.concurrency)
 check('聊天模型 = qwen2.5:14b-instruct', GATEWAY.chat.model === 'qwen2.5:14b-instruct', GATEWAY.chat.model)

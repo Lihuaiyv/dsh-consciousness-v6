@@ -166,23 +166,14 @@ import {
 // model 单例已搬到 src/parts/speak/hooks.js（开口生成与测试钩子共用同一份）
 
 /* ---------------- 外部通道的意识体包 ----------------
+ * 2026-12-08（W3-4 两壳合一）：实现搬到 src/modules/injection.js。
  * 网页端由 index.js 的 systemPrompt.section 注入 consciousnessBlock；
- * QQ 这类外部通道不走宿主提示词，所以由 index.js 把同一个 builder 挂过来，
- * 让两边用的是同一份人设/关系/日记/上次聊到，而不是两套。
+ * 外部通道（/chat、微信、QQ）用 buildInjection 拼同一份 builder + 同一个 token 收口。
+ * 这里 re-export，旧调用方不用改 import 路径。
  */
-let contextBlockGetter = null
-export function attachContextBlock(fn) { contextBlockGetter = typeof fn === 'function' ? fn : null }
-
-export function buildContextBlock(db, aid, opts) {
-  try { return contextBlockGetter ? String(contextBlockGetter(db, aid, opts) || '') : '' } catch { return '' }
-}
-
-/** 按字预算截断（优先保留前面的身份/关系/情绪，砍尾部的日记/浮现）。 */
-export function clampContextBlock(s, max) {
-  const t = String(s || '')
-  if (!t || !max || t.length <= max) return t
-  return t.slice(0, Math.max(0, max - 16)) + '\n…（上下文按预算截断）'
-}
+export { attachContextBlock, buildContextBlock, clampContextBlock, finishInjection, clampInjection } from './modules/injection.js'
+import { buildInjection } from './modules/injection.js'
+export { buildInjection }
 
 /**
  * D1：非网页通道的「自己想起」。
@@ -1653,26 +1644,39 @@ export async function chatReply(db, aid, body) {
   let backLine = ''
   try {
     const back = openConfluenceByText(db, aid, text, { sessionId: conv || null, mode: 'auto' })
-    if (back.ok) backLine = back.line + '\n\n'
+    if (back.ok) backLine = back.line
   } catch { /* 汇流失败不影响回话 */ }
   // 两条路用同一个拼装器：主人拿全份，不熟的人只拿「她是谁、现在什么样、怎么说话」那一半。
   // 关系段按说话人各算各的，陌生人不会拿到主人那一行。
   // D1：非网页通道也要能「自己想起」——和网页同一条规则：一轮最多一条、单开 400 字额度、
   // 真拼进提示词才算浮现。陌生人那边不浮现（对不熟的人忽然翻旧账，不对）。
+  // 2026-12-08（W3-4 两壳合一）：chatReply 不再自己拼注入块。
+  // 「自己想起」仍在这一路先取（统一读口，带记账）；拼装与 token 收口和网页壳共用 buildInjection，
+  // 字符截断 clampContextBlock 退出生产路径——两条通道一张预算表。
   let eventLine = ''
+  const ch = /^wechat/i.test(conv) ? 'wechat' : /^qq/i.test(conv) ? 'qq' : 'chat'
   if (canLearn) {
-    const ch = /^wechat/i.test(conv) ? 'wechat' : /^qq/i.test(conv) ? 'qq' : 'chat'
     try { eventLine = selfRecallLineForTurn(db, aid, text, { channel: ch }) } catch { eventLine = '' }
   }
-  const contextBlock = (eventLine ? eventLine + '\n\n' : '') + clampContextBlock(backLine + buildContextBlock(db, aid, {
+  const injection = buildInjection(db, aid, {
+    text,
     recall: canLearn ? pack.items : [],
     audience: canLearn ? 'owner' : 'stranger',
     // 把这一句也交进去：网页那头是先看这句话再翻三观/记忆，QQ 这边以前只塞了预召回，
     // 检索不知道对方在问什么，捞回来的常跟这句对不上。
-    text,
     // 动机读口只认本会话。不传的话 /chat、微信永远读到空，网页和 QQ 却读得到。
     conversationId: conv || null,
-  }), promptBudget(db))
+    sessionId: conv || null,
+    // P0 修：eventLine / backLine 不进外层二次收口，交给 builder 在同一次 clamp 里裁。
+    extraLines: [
+      eventLine ? { text: eventLine, key: 'eventline' } : null,
+      backLine ? { text: backLine, key: 'backline' } : null,
+    ].filter(Boolean),
+    // 2026-12-08：外部通道还要受 qq.prompt_budget（整段上下文字符上限）约束——
+    // 以前按字符截，现在换成 token 预算后仍要认这个设置，否则 /v1/qq/settings 上的预算变摆设。
+    budget: Math.min(injectBudgetOf(db, aid, 'memory'), Math.max(200, Math.ceil(promptBudget(db) / 2))),
+  }, ch)
+  const contextBlock = injection.text
 
   let reply = ''
   let source = 'rules'
@@ -2094,7 +2098,7 @@ export function catalog() {
 import { getLearningPrefs, setLearningPrefs, LEARNING_DEFAULTS } from './kernel.js'
 export { getLearningPrefs, setLearningPrefs, LEARNING_DEFAULTS }
 
-export { clampInjection } from './modules/pack.js'
+// clampInjection 的 re-export 已在文件上方（2026-12-08 W3-4 起统一从 modules/injection.js 转出）。
 
 // 当前分类法（前端与提案用）
 export function taxonomyInfo(db, aid) {

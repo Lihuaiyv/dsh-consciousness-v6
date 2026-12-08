@@ -183,7 +183,7 @@
     {
       "file": "scripts/check-local-gateway.mjs",
       "timeoutMs": 60000,
-      "expect": 16
+      "expect": 17
     },
     {
       "file": "scripts/check-host-queue.mjs",
@@ -574,6 +574,26 @@
       "file": "test/w2-tables.test.mjs",
       "timeoutMs": 60000,
       "expect": 6
+    },
+    {
+      "file": "test/w2-diary-refs.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
+    },
+    {
+      "file": "test/w2-diary-version.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 12
+    },
+    {
+      "file": "test/w3-shell-unify.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 10
+    },
+    {
+      "file": "test/conversations-p2.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 17
     }
   ]
 }

@@ -138,6 +138,10 @@ export async function runNightly(db, aid, opt = {}) {
       const dopts = { summarize: opt.summarize || null, late }
       // 只有调用方真的给了 chat 才写进 opt：没给时让 diary 自己去问全局模型。
       if (typeof opt.chat === 'function') dopts.chat = opt.chat
+      // 2026-12-08（W2#6）：工作模式走短版（件标题 + 摘要拼，不调模型）。
+      // 开关默认 off——默认行为不变；打开后工作日的日记是骨架稿，日常日仍是原版。
+      // 只对「当天」按当前模式判短版：补写前几天时用的是今天的 agents.mode，套到过去会误伤。
+      if (wm && day === localDay(new Date()) && String(getParam(db, aid, 'memory.diary.short.work') || 'off') === 'on') dopts.short = true
       diary = await buildDiary(db, aid, day, dopts)
     }
     try { rewriteOld = await repairOldDiaries(db, aid, ropts) } catch (e) { rewriteOld = { error: String(e && e.message) } }

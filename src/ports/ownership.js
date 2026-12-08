@@ -25,6 +25,10 @@ export const WRITES = Object.freeze({
   // 拔河：拉力池和证据账。性格轴的值仍写在 persona 里，不在这里。
   rope: ['axis_rope', 'axis_evidence'],
   selfmod: ['metric_samples', 'persona', 'proposals', 'rule_artifacts', 'rule_versions', 'agent_bindings', 'change_journal', 'inbox_items'],
+  // 2026-12-08（W0#2）：补写脚本 scratch/fill-real.mjs 是已知的「脚本直写真库」入口，
+  // 业务行只写 plan（source='backfill' / 'backfill-template'）和 affair_rows（kind='backfill' / 'backfill-template'），
+  // 另写 events（presence.last_sentence 摘要）与 flags（断点游标）；不改表结构、不删行；
+  // 模型走 scripts/lib/exp-call.mjs → /local/exp。脚本不扫 src，故在此登记。
   motive: ['intent', 'intent_edge', 'plan'],
   // 2026-12-08（W2#2/#3）：切事同时写状态表与轮桥
   cut: ['events_v2', 'event_members', 'event_state', 'turn_bridge'],

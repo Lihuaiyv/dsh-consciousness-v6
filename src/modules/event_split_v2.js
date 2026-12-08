@@ -89,7 +89,10 @@ export function loadRows(db, aid, day) {
   const seen = new Set()
   const deduped = []
   for (const r of merged) {
-    const key = String(r.role) + '\u0001' + r.text
+    // 2026-12-08（竖审 P1）：去重键带 turn_id——以前按 role+text 跨轮全局去重，
+    // 「正常跑完了吗？」这种跨轮重复过的句子会把后一轮的整句吞掉（真库 12-07 有 5 行）。
+    // 同一轮里同文仍合并；不同轮的话各自留（轮是血缘）。
+    const key = String(r.role) + '\u0001' + String(r.turn_id || '') + '\u0001' + r.text
     if (seen.has(key)) continue
     seen.add(key)
     deduped.push(r)
@@ -100,6 +103,7 @@ export function loadRows(db, aid, day) {
 /**
  * 相邻、同会话、同角色、5 分钟内：后一条是前一条的全文加料（或一模一样）→ 留后一条。
  * 反过来（前一条更全）就丢后一条，不拿半截换全文。
+ * 2026-12-08（竖审 P1）：两行都有 turn_id 时必须同轮才合并——跨轮的同文短句不是「补发」。
  */
 function keepLaterContinuations(list) {
   const WINDOW = 5 * 60 * 1000
@@ -107,7 +111,9 @@ function keepLaterContinuations(list) {
   for (const r of list) {
     const prev = out[out.length - 1]
     const dt = prev ? Date.parse(r.created_at) - Date.parse(prev.created_at) : Infinity
-    if (prev && prev.role === r.role && prev.session_id === r.session_id && dt >= 0 && dt <= WINDOW) {
+    const sameTurn = !!(prev && prev.turn_id && r.turn_id && String(prev.turn_id) === String(r.turn_id))
+    const mayMerge = !prev || !prev.turn_id || !r.turn_id || sameTurn
+    if (prev && mayMerge && prev.role === r.role && prev.session_id === r.session_id && dt >= 0 && dt <= WINDOW) {
       const a = String(prev.text || '')
       const b = String(r.text || '')
       if (b === a || (b.startsWith(a) && b.length > a.length)) { out[out.length - 1] = r; continue }
