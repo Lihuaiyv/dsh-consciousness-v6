@@ -32,5 +32,31 @@ const st = retrievalStats(db, aid, 7)
 const sc = (st.scenes || [])[0]
 check('retrievalStats 带出四个数', !!sc && sc.hit === 3 && sc.quota === 1 && sc.injected === 2 && sc.used === 1, st.scenes)
 
+// 2026-12-08（复查）：统一读口只记一次账——pick 内部已写 read.port.pick / event.inject / surfaced_items，
+// 调用方（features.eventLineForTurn）原来又补了一条 surfaced，真库同 memory_id 多行能对上。
+{
+  const { setFlag } = await import('../src/kernel.js')
+  const { eventLineForTurn } = await import('../src/features.js')
+  const db2 = openDb(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dshc-w1-pick-')), 'app.db'))
+  const aid2 = 'agt_w1_pick'
+  const nowIso = new Date().toISOString()
+  db2.prepare('INSERT INTO agents(id,name,mode,status,created_at,schema_version) VALUES(?,?,?,?,?,1)')
+    .run(aid2, '小测2', 'daily', 'active', nowIso)
+  db2.prepare(`INSERT INTO events_v2(id,agent_id,day,title,summary,start_at,end_at,turn_ids,cues,quality,confidence,created_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run('ev2_led', aid2, '2026-12-01', '记账口径', '把注入的记账拆成四个数',
+    '2026-12-01T10:00:00.000Z', '2026-12-01T10:30:00.000Z', '["t1"]', '["记账口径"]', 'model', 0.8, nowIso)
+  setFlag(db2, 'read.port.unified', 'on')
+  setFlag(db2, 'read.port.v2', 'on')
+  const line = eventLineForTurn(db2, aid2, '记账口径怎么算')
+  const nPick = db2.prepare("SELECT COUNT(*) n FROM events WHERE agent_id=? AND type='read.port.pick'").get(aid2).n
+  const nInj = db2.prepare("SELECT COUNT(*) n FROM events WHERE agent_id=? AND type='event.inject'").get(aid2).n
+  const nSurf = db2.prepare("SELECT COUNT(*) n FROM surfaced_items WHERE agent_id=? AND memory_id='ev2_led'").get(aid2).n
+  check('统一读口出了线', !!line && line.includes('记账口径'), line)
+  check('记账只一次：read.port.pick=1', nPick === 1, nPick)
+  check('记账只一次：event.inject=1', nInj === 1, nInj)
+  check('记账只一次：surfaced_items=1', nSurf === 1, nSurf)
+  db2.close()
+}
+
 console.log(`通过 ${pass} / ${pass + fail}`)
 process.exit(fail ? 1 : 0)

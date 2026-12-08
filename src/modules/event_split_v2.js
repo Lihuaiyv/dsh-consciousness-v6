@@ -324,12 +324,14 @@ export function writeEventsV2(db, aid, { day, events, cutRev = 1, mode = null, q
         // 沿用的旧件：只更新内容，不动身份与状态；成员按新切法重写（不删旧件行）。
         // 2026-12-07（W2-2 修）：旧件沿用时要一并更新 status / boundary* / confidence / 首末时间 / turn_ids，
         // 否则切事算出的「过去了」等状态会被旧值盖住（判官 W2-件身份 第 3 条）。
-        db.prepare(`UPDATE events_v2 SET title=?, summary=?, quotes=?, cues=?, quality=?, cut_rev=?, extra=?, created_at=?,
+        // 2026-12-08（复查）：配对沿用旧件时不改 created_at——「创建时间」被重切时刻覆盖，
+        // 「看得出被重写过」的观测口径就没了依据。内容和状态照旧更新。
+        db.prepare(`UPDATE events_v2 SET title=?, summary=?, quotes=?, cues=?, quality=?, cut_rev=?, extra=?,
           status=COALESCE(?, status), boundary=COALESCE(?, boundary), boundary_kind=COALESCE(?, boundary_kind),
           boundary_conf=COALESCE(?, boundary_conf), confidence=COALESCE(?, confidence),
           start_at=COALESCE(?, start_at), end_at=COALESCE(?, end_at), turn_ids=COALESCE(?, turn_ids),
           feel_id=COALESCE(?, feel_id)
-          WHERE id=?`).run(title, summary, JSON.stringify(quotes), JSON.stringify(cues), quality, cutRev, extra, stamp,
+          WHERE id=?`).run(title, summary, JSON.stringify(quotes), JSON.stringify(cues), quality, cutRev, extra,
           e.status ?? null, e.boundary ?? null, e.boundary_kind ?? null, e.boundary_conf ?? null,
           Number.isFinite(e.confidence) ? e.confidence : null, startAt, endAt, JSON.stringify(turnIds),
           e.feelId ?? null, id)
@@ -350,12 +352,29 @@ export function writeEventsV2(db, aid, { day, events, cutRev = 1, mode = null, q
       const im = db.prepare('INSERT INTO event_members(event_id, fragment_id, agent_id, day) VALUES(?,?,?,?)')
       for (const fid of fragIds) im.run(id, fid, aid, day)
       // 2026-12-08（W2#2/#3）：状态表 + 轮桥跟着件一起写（读口按 event_state 挑，因果回指用 turn_bridge）
+      // 2026-12-08（复查）：配对重切时不能把业务状态/权重冲成 NULL/默认——
+      // 重切不传 status 时保留旧值，只更新真有新值的列（否则「挂着/收起」每重切一次就没了）。
       try {
-        db.prepare(`INSERT INTO event_state(event_id, agent_id, day, status, want, weight, heat, updated_at)
-          VALUES(?,?,?,?,?,?,?,?)
-          ON CONFLICT(event_id) DO UPDATE SET status=excluded.status, weight=excluded.weight, updated_at=excluded.updated_at`).run(
-          id, aid, day, e.status ?? null, 0, Number.isFinite(e.weight) ? e.weight : 0.5,
-          Number.isFinite(e.heat) ? e.heat : 0, stamp)
+        if (oldId) {
+          const r = db.prepare(`UPDATE event_state SET status=COALESCE(?, status), weight=COALESCE(?, weight), updated_at=?
+            WHERE event_id=?`).run(
+            e.status ?? null, Number.isFinite(e.weight) ? e.weight : null, stamp, id)
+          if (!Number(r.changes)) {
+            db.prepare(`INSERT INTO event_state(event_id, agent_id, day, status, want, weight, heat, updated_at)
+              VALUES(?,?,?,?,?,?,?,?)`).run(
+              id, aid, day, e.status ?? null, 0, Number.isFinite(e.weight) ? e.weight : 0.5,
+              Number.isFinite(e.heat) ? e.heat : 0, stamp)
+          }
+        } else {
+          db.prepare(`INSERT INTO event_state(event_id, agent_id, day, status, want, weight, heat, updated_at)
+            VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(event_id) DO UPDATE SET
+              status=COALESCE(excluded.status, event_state.status),
+              weight=COALESCE(excluded.weight, event_state.weight),
+              updated_at=excluded.updated_at`).run(
+            id, aid, day, e.status ?? null, 0, Number.isFinite(e.weight) ? e.weight : 0.5,
+            Number.isFinite(e.heat) ? e.heat : 0, stamp)
+        }
       } catch { /* 老库没有状态表 */ }
       try {
         const tb = db.prepare(`INSERT INTO turn_bridge(turn_id, agent_id, event_id, at, why)
@@ -367,11 +386,14 @@ export function writeEventsV2(db, aid, { day, events, cutRev = 1, mode = null, q
       out.ids.push(id)
     }
     // 2026-12-07（W2-2 修）：配不上的旧件封口——保留行（不删），标 status='closed'（判官 W2-件身份 第 2 条）。
+    // 2026-12-08（复查）：以前只在旧件 status 是 NULL/'' 时才封，而切事写进来的件基本都带「挂着/收起」，
+    // 等于封口从没生效；且只写 events_v2、不同步 event_state，而读口以 event_state 为准——两处一起改。
     if (replace) {
       for (const o of oldAll) {
         if (pairedIds.has(o.id)) continue
         try {
-          db.prepare("UPDATE events_v2 SET status='closed' WHERE id=? AND (status IS NULL OR status='')").run(o.id)
+          db.prepare("UPDATE events_v2 SET status='closed' WHERE id=?").run(o.id)
+          try { db.prepare('UPDATE event_state SET status=?, updated_at=? WHERE event_id=?').run('closed', stamp, o.id) } catch { /* 状态表缺列 */ }
         } catch { /* 封口失败不挡整批 */ }
       }
     }

@@ -47,6 +47,8 @@ export function isTemplateRepeat(db, kind, text, gate = TEMPLATE_GATE, agentId =
   const t = String(text || '').trim()
   if (!t) return false
   const n = Math.max(1, Number(gate) || TEMPLATE_GATE)
+  // 2026-12-08（复查）：kind 只认 plan / affair；传错不再静默按 plan 查（那会把闸开在错的表上）。
+  if (kind !== 'plan' && kind !== 'affair') throw new Error('isTemplateRepeat: kind 只能是 plan / affair，收到 ' + String(kind))
   if (kind === 'affair') {
     return Number(db.prepare('SELECT COUNT(*) n FROM affair_rows WHERE text=? AND (? IS NULL OR agent_id=?)').get(t, agentId, agentId).n) >= n
   }

@@ -42,9 +42,11 @@ console.log('叶池视图（plan 去标废）：', planBf, '行；标废：', pl
 console.log('叶池视图（affair 去标废）：', (afrBy.find((r) => r.kind === 'backfill')?.n || 0), '行；标废：', afrTpl, '行')
 console.log('未标废的同文模板组：plan', planLeft, '| affair', afrLeft)
 
+const ok0 = planBy.length > 0
 const ok1 = planUser === 0
 const ok2 = planLeft === 0 && afrLeft === 0
+console.log((ok0 ? 'PASS' : 'FAIL') + ' 库里有补写行可查（空库/连错库不判绿）')
 console.log((ok1 ? 'PASS' : 'FAIL') + ' 补写行来源如实（不再有 source=user）')
 console.log((ok2 ? 'PASS' : 'FAIL') + ' 同文模板行已标废（未标废模板组 = 0）')
 db.close()
-process.exit(ok1 && ok2 ? 0 : 1)
+process.exit(ok0 && ok1 && ok2 ? 0 : 1)

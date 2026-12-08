@@ -56,12 +56,14 @@ export function seedsV2(db, aid, text, { nowMs = Date.now(), limit = 3, minAgeMi
   // 2026-12-08（竖审 W3V2-02）：状态以 event_state 为准（events_v2.status 降级成副本）——
   // 否则两张表各写各的，重切时会出现「一边 closed、一边 null」的分叉。
   try {
-    rows = db.prepare(`SELECT e.id, e.title, e.day, e.start_at, e.end_at,
+    // 2026-12-08（复查）：summary 要选出来——下面的 summary 2-gram 补路一直读 r.summary，
+    // 这行漏了它，那条路从加进来起就没生效过（等于只有抓手能撞上）。
+    rows = db.prepare(`SELECT e.id, e.title, e.summary, e.day, e.start_at, e.end_at,
       COALESCE(s.status, e.status) AS status, e.cues, e.extra
       FROM events_v2 e LEFT JOIN event_state s ON s.event_id = e.id
       WHERE e.agent_id=? AND (COALESCE(s.status, e.status) IS NULL OR COALESCE(s.status, e.status)<>'closed')`).all(aid)
   } catch {
-    try { rows = db.prepare("SELECT id, title, day, start_at, end_at, status, cues, extra FROM events_v2 WHERE agent_id=? AND (status IS NULL OR status<>'closed')").all(aid) } catch { return [] }
+    try { rows = db.prepare("SELECT id, title, summary, day, start_at, end_at, status, cues, extra FROM events_v2 WHERE agent_id=? AND (status IS NULL OR status<>'closed')").all(aid) } catch { return [] }
   }
   const df = new Map()
   const cueMap = new Map()
@@ -90,6 +92,10 @@ export function seedsV2(db, aid, text, { nowMs = Date.now(), limit = 3, minAgeMi
   // 用件 summary 的 2-gram 当低价撞点（0.3/颗）。summary 是模型写的概括、不是原话，
   // 不构成「用答案验答案」；标题仍不当证据（通用标题会污染，已实测回退）。
   for (const r of rows) {
+    // 2026-12-08（复查）：刚结束的件不算——上面抓手那一路有 age 过滤，summary 这一路原来漏了，
+    // 刚切出来的件会被自己的 summary 撞上（那是复述，不是想起）。
+    const age = (nowMs - Date.parse(r.end_at)) / 60000
+    if (Number.isFinite(age) && age < minAgeMin) continue
     const s2 = String(r.summary || '').replace(/\s+/g, '')
     if (s2.length < 4) continue
     let add = 0

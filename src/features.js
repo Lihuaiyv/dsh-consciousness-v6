@@ -47,7 +47,7 @@ import { readLineV2, recordInject } from './modules/event_causal_read.js'
 import { markSurfaced, markMentioned } from './modules/event_drift.js'
 import { collectCandidates, pickOne } from './modules/candidate_pool.js'
 import { unifiedReadOn, pickReadLine } from './modules/read_port.js'
-import { recordSurfaced } from './modules/surfacing.js'
+// 2026-12-08（复查）：recordSurfaced 不再从这里调——统一读口（read_port.pickReadLine）已经记过，删掉重复记账。
 import { budgetOf as injectBudgetOf } from './modules/inject_budget.js'
 import { markLoopsFired } from './parts/loops/index.js'
 import { detectForgetIntent } from './modules/forget_intent.js'
@@ -188,11 +188,9 @@ export function eventLineForTurn(db, aid, text, { channel = 'chat' } = {}) {
     if (unifiedReadOn(db, aid)) {
       const p = pickReadLine(db, aid, { query: String(text || '') })
       if (!p) return ''
-      // 2026-12-08（竖审 W3V2-03）：pick 已由 read_port 统一记，这里不再重复记
-      // 2026-12-08（竖审 W3V-03）：不管哪个来源，真拼进提示词就记一条 surfaced_items——
-      // 以前只记 event 源，验收「每次都有对应行」永远绿不了。
-      try { recordSurfaced(db, aid, [{ id: p.id, text: p.line, via: 'cue', ref_kind: String(p.id).split('_')[0] }]) } catch { /* 记不上不影响 */ }
-        try { markSurfaced(db, p.id, { kind: 'cue' }) } catch { /* 想头另记 */ }
+      // 2026-12-08（复查）：pick 已由 read_port 统一记（read.port.pick + event.inject + surfaced_items 各一条），
+      // 这里再记一次就重复了——真库同 memory_id 近 24h 多行能对上，删掉这一行。
+      try { markSurfaced(db, p.id, { kind: 'cue' }) } catch { /* 想头另记 */ }
       if (p.source === 'event') {
         try { markMentioned(db, p.id) } catch { /* 同上 */ }
       }
@@ -280,8 +278,7 @@ export function webSelfRecallLine(db, aid, hit) {
     // 2026-12-08（竖审 W3V-02）：preStep 已经把统一口挑出的那一行存进 _unifiedLine——
     // 有就直接用，别再 buildEventLine 重渲染一遍（真机里 chars 从 11 变 58 就是这么来的）。
     if (hit._unifiedLine) {
-      // 2026-12-08（竖审 W3V2-03）：pick 由统一口记，这里不重复
-      try { recordSurfaced(db, aid, [{ id: hit.id, text: hit._unifiedLine, via: 'cue', ref_kind: String(hit.id).split('_')[0] }]) } catch { /* 记不上不影响 */ }
+      // 2026-12-08（复查）：pick 已由统一口记过 surfaced_items，这里不再重复记；只补想头/提起那两笔。
       try { markSurfaced(db, hit.id, { kind: 'cue' }) } catch { /* 想头另记 */ }
       return hit._unifiedLine
     }

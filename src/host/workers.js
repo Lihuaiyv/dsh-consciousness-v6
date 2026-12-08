@@ -20,6 +20,8 @@ import { tickExtraction, tickExtractionMerged } from '../modules/extract_queue.j
 import { runNightly, dueDiaryDays, hasDiaryMaterial } from '../modules/nightly.js'
 import { buildDiary } from '../modules/archive.js'
 import { feelIdsOnDay } from '../modules/feel.js'
+// 2026-12-08（复查）：切事成功后把事行按时间窗指回件。
+import { linkAffairEvents } from '../modules/affair_link.js'
 import { nightlySweep, sweepMerges, judgeSweepMerges } from '../modules/intent.js'
 import { repairPending, repairOldDiaries, defaultDiaryChat } from '../modules/diary.js'
 import { getFlag, setFlag, model } from '../kernel.js'
@@ -546,6 +548,10 @@ export function createWorkers(deps) {
                 if (!last) continue
                 const doneKey = 'events.cut.v2.' + dDay + '.doneAt'
                 if (String(getFlag(d, doneKey) || '') === last) continue
+                // 2026-12-08（复查）：整批被拒（坏件/缺碎片）是永久问题，同一份碎片再切还是同一个结果；
+                // 以前不盖章也不拉黑，30 分钟一轮无限重切、每轮都花模型。记 blocked 挡住，碎片有新增才重试。
+                const blockedKey = 'events.cut.v2.' + dDay + '.blockedAt'
+                if (String(getFlag(d, blockedKey) || '') === last) continue
                 try {
                   // 2026-11-18：可选把事帧的「事」当判缝的第二份参考（flag 默认 off，先离线对比再翻）
                   const withFrame = String(getFlag(d, 'events.cut.v2.with_frame') || 'off') === 'on'
@@ -590,7 +596,14 @@ export function createWorkers(deps) {
                         new Date().toISOString())
                     }
                   } catch { /* 老库没有账本 */ }
-                  if (!rejected) setFlag(d, doneKey, last)
+                  if (!rejected) {
+                    setFlag(d, doneKey, last)
+                    // 2026-12-08（复查）：件切出来之后再回填事行的 event_id（写事行时件还不存在）。
+                    try { linkAffairEvents(d, aid, dDay) } catch { /* 回填失败不影响切事 */ }
+                  } else {
+                    // 整批被拒：记 blocked（同一份碎片不再重切），账本里 ok=0 已经留了证据。
+                    setFlag(d, blockedKey, last)
+                  }
                   __probe('event-cut-v2(' + reason + ') aid=' + aid.slice(0, 8) + ' day=' + dDay
                     + ' seg=' + out.stats.segments + ' events=' + out.stats.events + ' calls=' + out.stats.calls
                     + ' added=' + w.added + ' skipped=' + w.skipped + ' failed=' + w.failed)

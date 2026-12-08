@@ -1602,9 +1602,11 @@ let styleLines = []
     // 以前 chatReply 在外面再包一次 clampInjection，外层一超预算就把内层已经记账的 proactive 等行丢掉。
     ...(opts && Array.isArray(opts.extraLines) ? opts.extraLines : []),
   ].filter(Boolean)
-// 每轮注入预算：实例参数 memory.inject.budget（默认 800 token），超了按「先情绪、再记忆」丢。
+  // 每轮注入预算：实例参数 memory.inject.budget（默认 800 token），超了按「先情绪、再记忆」丢。
   // 2026-12-08（W3-4）：收口走唯一入口 finishInjection——和外部通道（buildInjection）同一份实现。
-  const packed = finishInjection(lines, injectBudgetOf(db, aid, 'memory'), ['feelguide'])
+  // 2026-12-08（复查）：外部通道传 budget 进来时按它收口，外层不再二次截断（内层已按行记账）。
+  const injectBudget = opts && Number(opts.budget) > 0 ? Number(opts.budget) : injectBudgetOf(db, aid, 'memory')
+  const packed = finishInjection(lines, injectBudget, ['feelguide'])
   // 只有真的留在最终文本里的行才落账；被丢/被削断的保持原状态，下一轮还能再出现。
   const kept = packed.kept || new Set()
   /* 探针：快照到底有没有进提示词。静默失效比没做更糟——QQ 桥接那次就是靠一条 event 才发现的。

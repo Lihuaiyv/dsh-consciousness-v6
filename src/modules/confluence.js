@@ -135,7 +135,13 @@ export function reconstructScene(db, aid, at, opt = {}) {
     `SELECT id, turn_id, seq, role, text, created_at
        FROM fragments WHERE session_id=? AND seq BETWEEN ? AND ? ORDER BY seq`
   ).all(anchor.session_id, anchor.seq - K, anchor.seq + K)
-    .filter((r) => Number.isFinite(anchorAt) && Math.abs(Date.parse(r.created_at) - anchorAt) <= 6 * 3600e3)
+    .filter((r) => {
+      // 2026-12-08（复查）：锚点时间解析失败时按 seq 原窗口走，别整窗清空——
+      // 原来 `Number.isFinite(anchorAt) && …` 会把所有行滤掉，最后一声不响地返回 empty-window。
+      if (!Number.isFinite(anchorAt)) return true
+      const t = Date.parse(r.created_at)
+      return !Number.isFinite(t) || Math.abs(t - anchorAt) <= 6 * 3600e3
+    })
     .filter((r) => keepRow(r) && !(r.turn_id && forgottenTurns.has(String(r.turn_id))))
   const window = rawWindow.map((r, i) => ({
     turn_id: r.turn_id || null,

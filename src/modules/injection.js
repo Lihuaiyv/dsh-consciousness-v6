@@ -63,6 +63,8 @@ export function buildInjection(db, aid, ctx = {}, channel = 'web') {
     conversationId: ctx.conversationId ? String(ctx.conversationId) : null,
     sessionId: ctx.sessionId ? String(ctx.sessionId) : (ctx.conversationId ? String(ctx.conversationId) : null),
     extraLines,
+    // 2026-12-08（复查）：预算一路传给 builder，让它按同一个数收口；外层只做兜底校验。
+    budget,
   })
   if (body) {
     // builder 已经把 extraLines 收进去、内层的 kept/记账都生效了。

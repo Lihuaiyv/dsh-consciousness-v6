@@ -7,7 +7,7 @@
  * 为什么不建表：建表要同时动 db.js、导入导出白名单、清理任务、INV10 归属四处。
  * 先走 flags（KV），功能先跑通；要升表时这个模块是唯一入口，换实现不影响调用方。
  */
-import { now } from '../db.js'
+import { now, localDay } from '../db.js'
 
 const KEY = (aid) => 'self_note.' + aid
 const KEEP = 7
@@ -64,7 +64,9 @@ const shortDay = (d) => String(d || '').slice(5)
  * @returns {string[]}
  */
 export function selfNoteLines(db, aid, opt = {}) {
-  const today = opt.today || now().slice(0, 10)
+  // 2026-12-08（复查）：用本地日，别用 now().slice(0,10)（UTC）——北京时间 0~8 点会把「今天」
+  // 算成昨天，当天的笔记被标成「更早写下的」。
+  const today = opt.today || localDay()
   const notes = readNotes(db, aid)
   if (!notes.length) return []
   const windowDays = Math.max(1, Math.min(7, Number(opt.windowDays == null ? 3 : opt.windowDays)))

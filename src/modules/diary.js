@@ -330,10 +330,11 @@ export function collectCandidates(db, aid, day) {
   const d = String(day || dayOf(now()))
   const out = []
   // 2026-12-07（W2-4）：素材读 events_v2 件；有件的那天以件为准，不再和旧 episodes 重复。
-  let ev2N = 0
+  let ev2All = 0
   try {
     const evs = db.prepare(`SELECT id, session_id, start_at, end_at, title, summary, created_at, turn_ids FROM events_v2
       WHERE agent_id=? AND day=? ORDER BY COALESCE(start_at, created_at)`).all(aid, d)
+    ev2All = evs.length
     // 2026-12-08（横竖审）：件里任一成员轮被忘，整件不进日记素材（摘要也可能带着忘掉的话）。
     const forget = forgottenTurnIds(db, aid)
     const live = evs.filter((e) => {
@@ -342,7 +343,6 @@ export function collectCandidates(db, aid, day) {
       try { turns = JSON.parse(e.turn_ids || '[]') } catch { turns = [] }
       return !turns.some((t) => forget.has(String(t)))
     })
-    ev2N = live.length
     for (const e of live) {
       out.push({
         kind: 'ep', id: String(e.id), parent_id: null, virtual: false, session_id: e.session_id,
@@ -356,7 +356,9 @@ export function collectCandidates(db, aid, day) {
     const eps = db.prepare(`SELECT id,session_id,start_at,end_at,turns,title,summary,topics,open_loops,
       importance,poignancy,created_at FROM episodes WHERE agent_id=? AND day=?
       ORDER BY COALESCE(end_at,start_at,created_at) DESC`).all(aid, d)
-    if (ev2N) eps.length = 0
+    // 2026-12-08（复查）：判「那天有没有件」要用未过滤的件数——
+    // 用过滤后的 ev2N 会把「有件但全含被忘轮」误判成「那天没件」，旧 episodes 又带着同样的材料回来。
+    if (ev2All) eps.length = 0
     for (const e of eps) {
       const title = String(e.title || '').trim()
       if (!title && Number(e.turns || 0) <= 1) continue
@@ -1324,7 +1326,9 @@ export async function buildDiaryV2(db, aid, day, opt = {}) {
 export function buildDiaryShort(db, aid, day, opt = {}) {
   const d = String(day || dayOf(now()))
   const old = db.prepare('SELECT * FROM diaries WHERE agent_id=? AND day=?').get(aid, d)
-  if (old && opt.force !== true) return { ...old, skipped: true }
+  // 2026-12-08（复查）：已有篇且不重写时，text 置 null——调用方用 `built.text` 判「写成了」，
+  // 带着旧正文返回会被记成这次也写成功（其实一个字没动）。
+  if (old && opt.force !== true) return { ...old, text: null, skipped: true }
   const cands = collectCandidates(db, aid, d)
   const events = (cands || []).filter((c) => String(c.id || '').startsWith('ev2_'))
   if (!events.length) return null

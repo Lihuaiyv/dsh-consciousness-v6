@@ -1263,15 +1263,9 @@ export async function summarizeAffairs(db, aid, { conversationId = null, complet
       const _d = new Date()
       const _day = _d.getFullYear() + '-' + String(_d.getMonth() + 1).padStart(2, '0') + '-' + String(_d.getDate()).padStart(2, '0')
       // 2026-12-08（横竖审）：新事行也要能指回当天的件（原来只有回填的老行有 event_id）。
-      let _eid = null
-      try {
-        const _conv = String(conversationId || '').replace(/^(dsh:|session-)/, '')
-        const _at = _d.toISOString()
-        const hit = db.prepare(`SELECT id FROM events_v2 WHERE agent_id=? AND day=?
-          AND replace(replace(COALESCE(session_id,''),'dsh:',''),'session-','')=? AND start_at<=? AND end_at>=? LIMIT 1`)
-          .get(aid ?? '', _day, _conv, _at, _at)
-        if (hit) _eid = String(hit.id)
-      } catch { /* 老库没有件表 */ }
+      // 2026-12-08（复查）：写事行的这一刻当天的件还没切出来（件是夜里才切），所以这里不查件；
+      // 由切事成功后的 linkAffairEvents 按时间窗回填（原来用 now 比件的时间窗，永远查不中）。
+      const _eid = null
       db.prepare('INSERT INTO affair_rows (id, agent_id, conversation_id, day, at, text, motive, motive_why, step, step_why, kind, place, open_json, event_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
         .run('afr_' + Date.now().toString(36) + Math.random().toString(16).slice(2, 8),
           aid ?? null,

@@ -533,7 +533,7 @@
     {
       "file": "test/w1-ledger.test.mjs",
       "timeoutMs": 60000,
-      "expect": 3
+      "expect": 7
     },
     {
       "file": "test/w1-deep-forget.test.mjs",
@@ -553,7 +553,7 @@
     {
       "file": "test/w3-seeds.test.mjs",
       "timeoutMs": 60000,
-      "expect": 5
+      "expect": 7
     },
     {
       "file": "test/w3-t2.test.mjs",
@@ -594,6 +594,22 @@
       "file": "test/conversations-p2.test.mjs",
       "timeoutMs": 60000,
       "expect": 17
+    },
+    {
+      "file": "test/w0-backfill-marks.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 11
+    },
+    {
+      "file": "test/w1-self-repeat-window.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 4
+    },
+    {
+      "file": "test/w3-planner-shadow.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
     }
   ]
 }
+
