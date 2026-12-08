@@ -861,7 +861,7 @@ export function searchChatTurns(db, aid, query, k = 8, opt = {}) {
   if (!q) return []
   const since = opt.since ? String(opt.since) : null
   const like = '%' + q.replace(/[\\%_]/g, (c) => '\\' + c) + '%'
-  const sql = `SELECT id, role, text, created_at, conversation_id FROM chat_turns
+  const sql = `SELECT id, role, text, created_at, conversation_id, turn_id FROM chat_turns
     WHERE agent_id=? AND text LIKE ? ESCAPE '\\'${since ? ' AND created_at >= ?' : ''}
     ORDER BY created_at DESC LIMIT ?`
   try {

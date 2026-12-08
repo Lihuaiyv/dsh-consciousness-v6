@@ -109,7 +109,7 @@ function norm(x) {
 /** 统一成检索工具内部的一条：证据分当场算好，后面只按名次融合。 */
 function toItem(x, layer, q, state) {
   const st = String(state || x.temp_state || '')
-  return {
+  const item = {
     layer,
     id: String(x.id || ''),
     type: String(x.type || x.role || ''),
@@ -120,6 +120,9 @@ function toItem(x, layer, q, state) {
     via: String(x.via || (x.fts ? 'lex' : '')),
     e: Math.round(evidenceOf({ ...x, text: String(x.text || '') }, q) * 1e4) / 1e4,
   }
+  // 聊天账本命中的 id 是 chat:cht_*，邻域要靠这一轮去 fragments 里找。空的不带出去。
+  if (x.turn_id) item.turn_id = String(x.turn_id)
+  return item
 }
 
 /**
@@ -322,12 +325,24 @@ function eventLayer(db, aid, q) {
   }
   if (!grams2.length) return []
   const found = new Map()
+  // 封口看 event_state，没有这张表再退回 events_v2.status（和 seedsV2 同一条）。
+  let pick = null
+  try {
+    pick = db.prepare(`SELECT e.id, e.day, e.title, e.summary, e.start_at FROM events_v2 e
+      LEFT JOIN event_state s ON s.event_id = e.id
+      WHERE e.agent_id=? AND (COALESCE(s.status, e.status) IS NULL OR COALESCE(s.status, e.status)<>'closed')
+        AND (e.title LIKE ? ESCAPE '\\' OR e.summary LIKE ? ESCAPE '\\' OR e.cues LIKE ? ESCAPE '\\')
+      ORDER BY e.day DESC LIMIT 20`)
+  } catch {
+    try {
+      pick = db.prepare(`SELECT id, day, title, summary, start_at FROM events_v2
+        WHERE agent_id=? AND (status IS NULL OR status<>'closed') AND (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR cues LIKE ? ESCAPE '\\')
+        ORDER BY day DESC LIMIT 20`)
+    } catch { return [] }
+  }
   try {
     for (const g of grams2) {
-      // 2026-12-08（横审 W3H-01/02）：封口的旧件（status='closed'）不进读；e 按命中 gram 数给，不固定 0.6。
-      const rows = db.prepare(`SELECT id, day, title, summary, start_at FROM events_v2
-        WHERE agent_id=? AND (status IS NULL OR status<>'closed') AND (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR cues LIKE ? ESCAPE '\\')
-        ORDER BY day DESC LIMIT 20`).all(aid, likeContains(g), likeContains(g), likeContains(g))
+      const rows = pick.all(aid, likeContains(g), likeContains(g), likeContains(g))
       for (const r of rows) {
         const hit = found.get(r.id)
         if (hit) hit.n = Number(hit.n || 1) + 1
@@ -370,9 +385,21 @@ function withContext(db, aid, items, n) {
   // 补缺行的 seq 是会话末尾，按 seq 取邻域会端出隔天的话。
   const stmt = db.prepare(`SELECT role,seq,text,created_at FROM fragments
     WHERE agent_id=? AND session_id=? AND created_at>=? AND created_at<=? ORDER BY created_at, seq`)
+  const byId = db.prepare('SELECT session_id,seq,created_at FROM fragments WHERE id=?')
+  const byTurnRole = db.prepare(`SELECT session_id,seq,created_at FROM fragments
+    WHERE agent_id=? AND turn_id=? AND role=? ORDER BY created_at LIMIT 1`)
+  const byTurn = db.prepare(`SELECT session_id,seq,created_at FROM fragments
+    WHERE agent_id=? AND turn_id=? ORDER BY created_at LIMIT 1`)
   for (const it of items) {
     try {
-      const row = db.prepare('SELECT session_id,seq,created_at FROM fragments WHERE id=?').get(it.id)
+      // chat:cht_* 不是碎片 id。聊天账本和原文用同一轮 turn_id 接上，再按这句的时间取邻域。
+      let row = null
+      if (String(it.id || '').startsWith('chat:')) {
+        const turn = String(it.turn_id || '')
+        if (!turn) continue
+        const role = it.type === 'agent' ? 'assistant' : (it.type === 'user' ? 'user' : '')
+        row = (role && byTurnRole.get(aid, turn, role)) || byTurn.get(aid, turn)
+      } else row = byId.get(it.id)
       if (!row) continue
       const seq = Number(row.seq) || 0
       const at = Date.parse(row.created_at)

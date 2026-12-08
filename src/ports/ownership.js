@@ -230,7 +230,9 @@ export const OWNERSHIP = {
     // 检索工具：模型主动再查一次。向量默认停，开关在 vector_switch。不写库。
     files: ['modules/recall_tool.js', 'modules/vector_switch.js'],
     // 2026-12-08（W3-2）：件层 + recent 层要读 events_v2 / event_members（只读）
-    tables: ['memory_items', 'fragments', 'memory_provenance', 'flags', 'events_v2', 'event_members'],
+    tables: ['memory_items', 'fragments', 'memory_provenance', 'flags', 'events_v2', 'event_members',
+      // 2026-12-08：件层封口以 event_state 为准（只读）
+      'event_state'],
   },
   lastline: {
     // 上一句：把对方和自己刚说的压成短话。只追加 events，不改原话。
@@ -441,6 +443,8 @@ export const OWNERSHIP = {
     tables: ['fragments', 'raw_fts', 'episodes', 'affair_rows', 'diaries', 'diary_pending', 'fact_archive', 'fact_fts', 'retrieval_log', 'consolidation_log', 'memory_items', 'memory_fts', 'affect_state', 'flags', 'chat_turns',
       // 2026-12-07（W2-4）：日记素材读 events_v2 件（只读）
       'events_v2',
+      // 2026-12-08：searchEpisodes 在 read.port.v2=on 时按 event_state 滤封口（只读）
+      'event_state',
       // 2026-12-08（J3）：日记注入按件的成员轮判忘口（只读 event_members / forgotten_turn）
       'event_members', 'forgotten_turn',
       // 累计重要性 → 反思的游标（consolidate.js 读写）

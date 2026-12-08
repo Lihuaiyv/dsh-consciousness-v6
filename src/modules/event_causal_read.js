@@ -76,10 +76,18 @@ export function seedsV2(db, aid, text, { nowMs = Date.now(), limit = 3, minAgeMi
   for (const r of rows) {
     const age = (nowMs - Date.parse(r.end_at)) / 60000
     if (Number.isFinite(age) && age < minAgeMin) continue
+    // 和 event_recall.wordScore 同一道：含字母数字，或不少于 3 个字。两字常用词（继续/模型）不单独算命中。
+    const matched = []
+    for (const c of cueMap.get(r.id) || []) {
+      if (!(/[A-Za-z0-9]/.test(c) || Array.from(c).length >= 3)) continue
+      if (!t.includes(c)) continue
+      matched.push(c)
+    }
+    // 先长后短再去重：短词落在已命中的长词里就不再另计（「门禁」包在「门禁脚本」里只算一条）。
+    matched.sort((a, b) => b.length - a.length)
     const hits = []
     let score = 0
-    for (const c of cueMap.get(r.id)) {
-      if (!t.includes(c)) continue
+    for (const c of matched) {
       if (hits.some((h) => h.includes(c))) continue
       const w = dfWeight(df.get(c) || 1)
       if (w <= 0) continue
@@ -133,7 +141,17 @@ function loadEvents(db, aid, ids) {
   for (let i = 0; i < list.length; i += 200) {
     const part = list.slice(i, i + 200)
     const ph = part.map(() => '?').join(',')
-    for (const r of db.prepare(`SELECT id, session_id, day, start_at, end_at, title, summary, status, extra FROM events_v2 WHERE agent_id=? AND id IN (${ph})`).all(aid, ...part)) out.set(r.id, r)
+    // 状态以 event_state 为准，events_v2.status 只是副本；老库没有状态表就退回本表。
+    let rows = []
+    try {
+      rows = db.prepare(`SELECT e.id, e.session_id, e.day, e.start_at, e.end_at, e.title, e.summary,
+        COALESCE(s.status, e.status) AS status, e.extra
+        FROM events_v2 e LEFT JOIN event_state s ON s.event_id = e.id
+        WHERE e.agent_id=? AND e.id IN (${ph})`).all(aid, ...part)
+    } catch {
+      rows = db.prepare(`SELECT id, session_id, day, start_at, end_at, title, summary, status, extra FROM events_v2 WHERE agent_id=? AND id IN (${ph})`).all(aid, ...part)
+    }
+    for (const r of rows) out.set(r.id, r)
   }
   return out
 }
@@ -156,7 +174,7 @@ export function traceOf(db, aid, seedId, { nowMs = Date.now(), forgotten = null,
   for (const e of all) if (near.has(e.from_id)) ids.add(e.to_id)
   const evs = loadEvents(db, aid, [...ids])
   const seed = evs.get(seedId)
-  if (!seed || eventHidden(db, aid, seedId, fg)) return null
+  if (!seed || String(seed.status || '') === 'closed' || eventHidden(db, aid, seedId, fg)) return null
   const strongOut = (id) => all.filter((e) => e.from_id === id && CAUSAL.includes(e.kind) && e.kind !== 'contradict' && e.direction === 'forward' && e.status === 'confirmed')
   const hop1 = strongOut(seedId)
   // 2026-12-08（审查 P2-7）：封口（closed）的件不算可见——重切后旧件不该在窗口期里进「因/后来」

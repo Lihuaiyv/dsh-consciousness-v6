@@ -469,14 +469,27 @@ export function searchEpisodes(db, aid, query) {
   try { v2 = String(getFlag(db, 'read.port.v2') || 'off') } catch { v2 = 'off' }
   const on = v2 === 'on'
   const found = new Map()
+  let stmtOn = null
+  if (on) {
+    try {
+      stmtOn = db.prepare(`SELECT e.id, e.day, e.title, e.summary, e.cues, e.start_at FROM events_v2 e
+        LEFT JOIN event_state s ON s.event_id = e.id
+        WHERE e.agent_id=? AND (COALESCE(s.status, e.status) IS NULL OR COALESCE(s.status, e.status)<>'closed')
+          AND (e.title LIKE ? OR e.summary LIKE ? OR e.cues LIKE ?)
+        ORDER BY e.day DESC LIMIT 20`)
+    } catch {
+      stmtOn = db.prepare(`SELECT id, day, title, summary, cues, start_at FROM events_v2
+        WHERE agent_id=? AND (status IS NULL OR status<>'closed') AND (title LIKE ? OR summary LIKE ? OR cues LIKE ?)
+        ORDER BY day DESC LIMIT 20`)
+    }
+  }
+  const stmtEp = on ? null : db.prepare(`SELECT id, day, title, summary, topics, open_loops FROM episodes
+    WHERE agent_id=? AND (title LIKE ? OR summary LIKE ? OR topics LIKE ?)
+    ORDER BY day DESC LIMIT 20`)
   for (const g of [...grams(q, 2)].slice(0, 8)) {
     const rows = on
-      ? db.prepare(`SELECT id, day, title, summary, cues, start_at FROM events_v2
-        WHERE agent_id=? AND (status IS NULL OR status<>'closed') AND (title LIKE ? OR summary LIKE ? OR cues LIKE ?)
-        ORDER BY day DESC LIMIT 20`).all(aid, `%${g}%`, `%${g}%`, `%${g}%`)
-      : db.prepare(`SELECT id, day, title, summary, topics, open_loops FROM episodes
-        WHERE agent_id=? AND (title LIKE ? OR summary LIKE ? OR topics LIKE ?)
-        ORDER BY day DESC LIMIT 20`).all(aid, `%${g}%`, `%${g}%`, `%${g}%`)
+      ? stmtOn.all(aid, `%${g}%`, `%${g}%`, `%${g}%`)
+      : stmtEp.all(aid, `%${g}%`, `%${g}%`, `%${g}%`)
     for (const r of rows) if (!found.has(r.id)) found.set(r.id, r)
   }
   return [...found.values()].map((r) => ({
