@@ -20,8 +20,9 @@ import { tickExtraction, tickExtractionMerged } from '../modules/extract_queue.j
 import { runNightly, dueDiaryDays, hasDiaryMaterial } from '../modules/nightly.js'
 import { buildDiary } from '../modules/archive.js'
 import { feelIdsOnDay } from '../modules/feel.js'
-// 2026-12-08（复查）：切事成功后把事行按时间窗指回件。
+// 2026-12-08（复查）：切事成功后把事行按时间窗指回件、把 feel 按时间窗贴到件上。
 import { linkAffairEvents } from '../modules/affair_link.js'
+import { linkFeelEvents } from '../modules/feel_link.js'
 import { nightlySweep, sweepMerges, judgeSweepMerges } from '../modules/intent.js'
 import { repairPending, repairOldDiaries, defaultDiaryChat } from '../modules/diary.js'
 import { getFlag, setFlag, model } from '../kernel.js'
@@ -573,12 +574,9 @@ export function createWorkers(deps) {
                   })
                   // 2026-11-19：重切 = 那天旧件清掉重写（默认 on；off 退回「只追加、幂等跳过」）
                   const replace = String(getFlag(d, 'events.cut.v2.replace') || 'on') !== 'off'
-                  // 2026-12-08（竖审）：件带 feel——切事不产 feel，这里按当天 feel 顺序对齐（没有就留空）。
-                  let feels = []
-                  try { feels = feelIdsOnDay(d, aid, dDay) } catch { feels = [] }
-                  // 按顺序一对一。件比情绪多时多出来的留空——不能把最后一条情绪贴到后面每一件上。
-                  const eventsWithFeel = (out.events || []).map((e, i) => (feels[i] ? { ...e, feelId: feels[i] } : e))
-                  const w = writeEventsV2(d, aid, { day: dDay, events: eventsWithFeel, replace })
+                  // 2026-12-08（复查）：不再按下标把 feel 贴到件上（多会话时两个数组顺序不同，会贴错）。
+                  // 写件时不给 feel；切事成功后按件的时间窗回填（linkFeelEvents）。
+                  const w = writeEventsV2(d, aid, { day: dDay, events: out.events, replace })
                   // 2026-12-08（判官 H-01）：writeEventsV2「整批不写」是不抛错的——failed>0 时
                   // 不能记成功、更不能盖 done 章，否则那天的事件永远空、账上还全绿。
                   const rejected = Number(w.failed || 0) > 0
@@ -598,8 +596,9 @@ export function createWorkers(deps) {
                   } catch { /* 老库没有账本 */ }
                   if (!rejected) {
                     setFlag(d, doneKey, last)
-                    // 2026-12-08（复查）：件切出来之后再回填事行的 event_id（写事行时件还不存在）。
+                    // 2026-12-08（复查）：件切出来之后再回填事行的 event_id、把 feel 按时间窗贴到件上。
                     try { linkAffairEvents(d, aid, dDay) } catch { /* 回填失败不影响切事 */ }
+                    try { linkFeelEvents(d, aid, dDay) } catch { /* 贴不上就留空 */ }
                   } else {
                     // 整批被拒：记 blocked（同一份碎片不再重切），账本里 ok=0 已经留了证据。
                     setFlag(d, blockedKey, last)

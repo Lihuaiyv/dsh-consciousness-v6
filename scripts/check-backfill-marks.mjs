@@ -45,6 +45,11 @@ console.log('未标废的同文模板组：plan', planLeft, '| affair', afrLeft)
 const ok0 = planBy.length > 0
 const ok1 = planUser === 0
 const ok2 = planLeft === 0 && afrLeft === 0
+// 判 FAIL 时把未标废的组打出来（谁在写、写的是什么），方便区分「真漏标」和「补写进程还在跑」。
+if (planLeft) console.log('未标废 plan 组样本:', all(`SELECT trim(coalesce(motive,'')) m, COUNT(*) n FROM plan WHERE id LIKE 'pln_bf_%'
+  GROUP BY m HAVING n >= ? AND SUM(CASE WHEN COALESCE(source,'')<>'backfill-template' THEN 1 ELSE 0 END) > 0 ORDER BY n DESC LIMIT 3`, MARK_N))
+if (afrLeft) console.log('未标废 affair 组样本:', all(`SELECT substr(text,1,50) t, COUNT(*) n FROM affair_rows WHERE id LIKE 'afr_bf_%'
+  GROUP BY text HAVING n >= ? AND SUM(CASE WHEN COALESCE(kind,'')<>'backfill-template' THEN 1 ELSE 0 END) > 0 ORDER BY n DESC LIMIT 3`, MARK_N))
 console.log((ok0 ? 'PASS' : 'FAIL') + ' 库里有补写行可查（空库/连错库不判绿）')
 console.log((ok1 ? 'PASS' : 'FAIL') + ' 补写行来源如实（不再有 source=user）')
 console.log((ok2 ? 'PASS' : 'FAIL') + ' 同文模板行已标废（未标废模板组 = 0）')

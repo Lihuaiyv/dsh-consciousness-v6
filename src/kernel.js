@@ -477,6 +477,9 @@ export const PARAMS = {
   // 2026-12-08（W2#6）：工作模式走短版（件标题 + 摘要拼，不调模型）。
   // off（默认）= 工作日照旧写原版；on = 工作日写短版，日常日仍原版。短版和原版共用 version 链。
   'memory.diary.short.work': ['C4', 'off'],
+  // 2026-12-08（复查）：短版（source='short'）要不要在模型可用时升级成原版。
+  // on（默认）= repairOldDiaries 把最近 repairDays 天内的短版也列入重写；off = 只修 rules/stub。
+  'memory.diary.short.upgrade': ['C4', 'on'],
   // 夜间自动重写旧 rules/stub 篇的回看天数。
   'memory.diary.repair.days': ['C4', 7],
   // day = 用当天最强情绪写；live = 用此刻。补写时 day 更不容易错位。

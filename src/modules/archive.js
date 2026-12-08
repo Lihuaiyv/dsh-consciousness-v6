@@ -836,6 +836,10 @@ export function recentDiaryLines(db, aid, days = 3, maxChars = 200) {
     const sum = trim(rawSum, maxChars)
     // 标记只列真有的：0 段原文不写成「0 段原文」，那看着像坏账。
     const parts = []
+    // 2026-12-08（复查）：refs.write.variant 之前只有写没有读——短版（骨架稿）在提示里
+    // 和原版长得一样，读的人分不出这篇是不是只拼了件标题。现在标出来。
+    const variant = refs.write && String(refs.write.variant || '')
+    if (variant === 'short') parts.push('骨架稿')
     if (nEv) parts.push(`${nEv} 件事`)
     if (nFrag) parts.push(`${nFrag} 段原文`)
     if (nEp) parts.push(`${nEp} 纪要`)

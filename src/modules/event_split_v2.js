@@ -300,7 +300,10 @@ export function writeEventsV2(db, aid, { day, events, cutRev = 1, mode = null, q
       const id = oldId || ('ev2_' + crypto.createHash('sha1')
         .update([aid, day, rows[0].id, rows[rows.length - 1].id].join('\u0001'))
         .digest('hex').slice(0, 16))
-      if (!oldId && db.prepare('SELECT id FROM events_v2 WHERE id=?').get(id)) { out.skipped++; continue }
+      // 2026-12-08（复查）：replace=off 时同 id 原来是直接 skipped——内容变了（标题/摘要/抓手）
+      // 却一个字不更新，等于这一轮白切。改成同 id 也走「更新内容 + 重写成员」。
+      const sameId = !oldId && db.prepare('SELECT id, title, summary, start_at, end_at FROM events_v2 WHERE id=?').get(id)
+      const reuseId = oldId || (sameId ? id : null)
       const srcText = rows.map((r) => r.text).join('\n')
       const quotes = (Array.isArray(e.quotes) ? e.quotes : [])
         .map(String).filter((s) => s && srcText.includes(s)).slice(0, 6)
@@ -320,7 +323,16 @@ export function writeEventsV2(db, aid, { day, events, cutRev = 1, mode = null, q
         anchors: Array.isArray(e.anchors) ? e.anchors : [],
         joined: Number(e.joined || 1),
       })
-      if (oldId) {
+      if (reuseId) {
+        // 2026-12-08（复查）：replace=off 时同 id 先比内容——一模一样才算幂等跳过；
+        // 内容变了（标题/摘要/首末时间）还是要更新，不能静默丢这一轮。
+        if (!oldId && sameId) {
+          const same = String(sameId.title || '') === String(title || '')
+            && String(sameId.summary || '') === String(summary || '')
+            && String(sameId.start_at || '') === String(startAt || '')
+            && String(sameId.end_at || '') === String(endAt || '')
+          if (same) { out.skipped++; continue }
+        }
         // 沿用的旧件：只更新内容，不动身份与状态；成员按新切法重写（不删旧件行）。
         // 2026-12-07（W2-2 修）：旧件沿用时要一并更新 status / boundary* / confidence / 首末时间 / turn_ids，
         // 否则切事算出的「过去了」等状态会被旧值盖住（判官 W2-件身份 第 3 条）。
@@ -355,7 +367,7 @@ export function writeEventsV2(db, aid, { day, events, cutRev = 1, mode = null, q
       // 2026-12-08（复查）：配对重切时不能把业务状态/权重冲成 NULL/默认——
       // 重切不传 status 时保留旧值，只更新真有新值的列（否则「挂着/收起」每重切一次就没了）。
       try {
-        if (oldId) {
+        if (reuseId) {
           const r = db.prepare(`UPDATE event_state SET status=COALESCE(?, status), weight=COALESCE(?, weight), updated_at=?
             WHERE event_id=?`).run(
             e.status ?? null, Number.isFinite(e.weight) ? e.weight : null, stamp, id)

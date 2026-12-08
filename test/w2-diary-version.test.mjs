@@ -75,6 +75,22 @@ const get = () => db.prepare('SELECT * FROM diaries WHERE agent_id=? AND day=?')
   check('没有件返回 null', empty === null, empty)
 }
 
+// 6. 2026-12-08（复查）：force 重写要把旧正文留在 refs.write.prev_text（diaries 没有历史表）
+{
+  const before = get().text
+  buildDiaryShort(db, aid, day, { force: true })
+  const refs = JSON.parse(get().refs || '{}')
+  check('重写后旧正文留在 refs.write.prev_text', refs.write && refs.write.prev_text === String(before).slice(0, 1000), { prev: refs.write && refs.write.prev_text && refs.write.prev_text.slice(0, 40) })
+}
+
+// 7. 2026-12-08（复查）：注入读口能认出短版（refs.write.variant 不再是只写不读）
+{
+  const { recentDiaryLines } = await import('../src/modules/archive.js')
+  const lines = recentDiaryLines(db, aid, 3650, 300)
+  const hit = lines.find((l) => l.includes('2026-12-01'))
+  check('短版在注入行里标「骨架稿」', !!hit && hit.includes('骨架稿'), hit)
+}
+
 db.close()
 console.log(`通过 ${pass} / ${pass + fail}`)
 process.exit(fail ? 1 : 0)

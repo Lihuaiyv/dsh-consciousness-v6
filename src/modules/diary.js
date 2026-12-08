@@ -1020,19 +1020,29 @@ export async function judgeDiaryLike(chat, text, opt = {}) {
 }
 
 function upsertDiary(db, aid, day, row) {
-  const old = db.prepare('SELECT id,version FROM diaries WHERE agent_id=? AND day=?').get(aid, day)
+  const old = db.prepare('SELECT id,version,text FROM diaries WHERE agent_id=? AND day=?').get(aid, day)
   const version = old ? Number(old.version) + 1 : 1
   const id = old ? old.id : nid('dry_')
   const at = now()
   // 这一天写过哪几句感觉：按时间串起来存 id，翻日记时能看见当天心里的原话。
   const feelIds = JSON.stringify(feelIdsOnDay(db, aid, day))
+  // 2026-12-08（复查）：diaries 没有历史表，force 重写会直接盖掉旧正文。旧正文截 1000 字存进
+  // refs.write.prev_text，至少留得住「上一版长什么样」，不另建表。
+  let refs = row.refs
+  if (old && old.text) {
+    try {
+      const r = JSON.parse(row.refs || '{}')
+      r.write = { ...(r.write || {}), prev_text: String(old.text).slice(0, 1000) }
+      refs = JSON.stringify(r)
+    } catch { /* refs 坏就原样写 */ }
+  }
   db.prepare(`INSERT INTO diaries(id,agent_id,day,text,mood,highlights,refs,source,version,late,context,feel_ids,created_at,updated_at)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(agent_id,day) DO UPDATE SET text=excluded.text, mood=excluded.mood,
       highlights=excluded.highlights, refs=excluded.refs, source=excluded.source,
       version=excluded.version, late=excluded.late, context=excluded.context,
       feel_ids=excluded.feel_ids, updated_at=excluded.updated_at`)
-    .run(id, aid, day, row.text, row.mood, row.highlights, row.refs, row.source, version, row.late, row.context, feelIds, at, at)
+    .run(id, aid, day, row.text, row.mood, row.highlights, refs, row.source, version, row.late, row.context, feelIds, at, at)
   return { id, day, version, ...row }
 }
 
@@ -1456,7 +1466,8 @@ export async function repairPending(db, aid, opt = {}) {
 
 /**
  * 旧数据自愈：source 为 rules/stub 的旧篇，模型回来就重写。
- * 一次只重写一篇，避免开机一口气烧 token。
+ * 2026-12-08（复查）：短版（source='short'）也纳入升级——工作日先写了骨架稿，日常夜晚/模型可用时补成原版；
+ * 开关 memory.diary.short.upgrade（默认 on）；一次只重写一篇，避免开机一口气烧 token。
  */
 export async function repairOldDiaries(db, aid, opt = {}) {
   const out = { tried: 0, written: 0 }
@@ -1469,7 +1480,9 @@ export async function repairOldDiaries(db, aid, opt = {}) {
   const today = dayOf(now())
   let row = null
   try {
-    row = db.prepare(`SELECT day FROM diaries WHERE agent_id=? AND source IN ('rules','stub')
+    const includeShort = String(getParam(db, aid, 'memory.diary.short.upgrade') || 'on') === 'on'
+    const sources = includeShort ? "('rules','stub','short')" : "('rules','stub')"
+    row = db.prepare(`SELECT day FROM diaries WHERE agent_id=? AND source IN ${sources}
       AND day>=? AND day<? ORDER BY day ASC LIMIT 1`).get(aid, since, today)
   } catch { row = null }
   if (!row) return out

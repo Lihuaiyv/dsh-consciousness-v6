@@ -543,7 +543,7 @@
     {
       "file": "test/w2-event-id.test.mjs",
       "timeoutMs": 60000,
-      "expect": 7
+      "expect": 9
     },
     {
       "file": "test/w2-forget-cross.test.mjs",
@@ -583,7 +583,7 @@
     {
       "file": "test/w2-diary-version.test.mjs",
       "timeoutMs": 60000,
-      "expect": 12
+      "expect": 14
     },
     {
       "file": "test/w3-shell-unify.test.mjs",
@@ -609,7 +609,18 @@
       "file": "test/w3-planner-shadow.test.mjs",
       "timeoutMs": 60000,
       "expect": 5
+    },
+    {
+      "file": "test/w2-feel-link.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 6
+    },
+    {
+      "file": "test/w2-diary-upgrade.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
     }
   ]
 }
+
 

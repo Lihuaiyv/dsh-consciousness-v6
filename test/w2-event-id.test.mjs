@@ -63,6 +63,16 @@ const ev4 = writeEventsV2(db, aid, {
 const ghost = db.prepare("SELECT id, status FROM events_v2 WHERE id=? AND id<>?").get(id1, ev4.ids[0])
 check('配不上的旧件被标 closed', ghost && ghost.status === 'closed', { ghost, ev4 })
 
+// 2026-12-08（复查）：replace=off 时同 id 不再静默 skipped——内容（标题/摘要/抓手）要更新，成员重写。
+const evOff = writeEventsV2(db, aid, {
+  day,
+  events: [{ title: '只追加模式的更新', summary: '摘要 off', fragmentIds: ['raw_a1', 'raw_a2'] }],
+  replace: false,
+})
+const rowOff = db.prepare('SELECT title FROM events_v2 WHERE id=?').get(id1)
+check('replace=off 同 id 也更新内容（不静默跳过）', evOff.ids[0] === id1 && rowOff && rowOff.title === '只追加模式的更新', { evOff, rowOff })
+check('replace=off 不增行', db.prepare('SELECT COUNT(*) n FROM events_v2 WHERE agent_id=? AND day=?').get(aid, day).n === 2, db.prepare('SELECT COUNT(*) n FROM events_v2 WHERE agent_id=? AND day=?').get(aid, day).n)
+
 db.close()
 console.log(`通过 ${pass} / ${pass + fail}`)
 process.exit(fail ? 1 : 0)
