@@ -166,19 +166,47 @@ const score = (e) => Math.abs(Number(e.pull) || 0) * (Number(e.confidence) || 0)
 export function traceOf(db, aid, seedId, { nowMs = Date.now(), forgotten = null, edges = null, params = {} } = {}) {
   const P = { ...READ, ...params }
   const fg = forgotten || forgottenTurnIds(db, aid)
-  const all = (edges || liveEdges(db, aid)).filter((e) => !edgeHidden(db, e, fg))
+  // 2026-12-08（审查 P2-5）：HIDE 批量预算——一次查完边的 frag turn 与候选件的 turn 集合，
+  // 不再对每条边/每个候选件各查一次库（真库 1033 边时约 1000 查询/轮）。
+  const rawEdges = edges || liveEdges(db, aid)
+  const hiddenEdgeIds = new Set()
+  const hiddenEventIds = new Set()
+  if (fg && fg.size) {
+    const fragIds = [...new Set(rawEdges.map((e) => reasonOf(e).frag).filter(Boolean))]
+    const turnOf = new Map()
+    for (let i = 0; i < fragIds.length; i += 500) {
+      const part = fragIds.slice(i, i + 500)
+      try { for (const r of db.prepare(`SELECT id, turn_id FROM fragments WHERE id IN (${part.map(() => '?').join(',')})`).all(...part)) if (r.turn_id) turnOf.set(String(r.id), String(r.turn_id)) } catch { /* 老库没有 */ }
+    }
+    for (const e of rawEdges) { const f = reasonOf(e).frag; if (f && turnOf.has(String(f)) && fg.has(turnOf.get(String(f)))) hiddenEdgeIds.add(e.id) }
+  }
+  const all = rawEdges.filter((e) => !hiddenEdgeIds.has(e.id))
   // 要取的件：种子的一跳邻居（两个方向）+ 这些邻居的出边另一头（第二跳往后）
   const near = new Set([seedId])
   for (const e of all) if (e.from_id === seedId || e.to_id === seedId) { near.add(e.from_id); near.add(e.to_id) }
   const ids = new Set(near)
   for (const e of all) if (near.has(e.from_id)) ids.add(e.to_id)
   const evs = loadEvents(db, aid, [...ids])
+  // 件层的 HIDE：一次批量算每件的「被忘 turn 比例 ≥ hideRatio」
+  if (fg && fg.size) {
+    const idList = [...ids]
+    for (let i = 0; i < idList.length; i += 400) {
+      const part = idList.slice(i, i + 400)
+      try {
+        const rows = db.prepare(`SELECT m.event_id e, f.turn_id t FROM event_members m JOIN fragments f ON f.id=m.fragment_id
+          WHERE f.agent_id=? AND m.event_id IN (${part.map(() => '?').join(',')}) AND f.turn_id IS NOT NULL AND f.turn_id<>''`).all(aid, ...part)
+        const byEv = new Map()
+        for (const r of rows) { if (!byEv.has(r.e)) byEv.set(r.e, []); byEv.get(r.e).push(String(r.t)) }
+        for (const [ev, ts] of byEv) if (ts.length && ts.filter((t) => fg.has(t)).length / ts.length >= READ.hideRatio) hiddenEventIds.add(ev)
+      } catch { /* 老库没有件表就都不隐藏 */ }
+    }
+  }
   const seed = evs.get(seedId)
-  if (!seed || String(seed.status || '') === 'closed' || eventHidden(db, aid, seedId, fg)) return null
+  if (!seed || String(seed.status || '') === 'closed' || hiddenEventIds.has(seedId)) return null
   const strongOut = (id) => all.filter((e) => e.from_id === id && CAUSAL.includes(e.kind) && e.kind !== 'contradict' && e.direction === 'forward' && e.status === 'confirmed')
   const hop1 = strongOut(seedId)
   // 2026-12-08（审查 P2-7）：封口（closed）的件不算可见——重切后旧件不该在窗口期里进「因/后来」
-  const visible = (id) => { const ev = evs.get(id); return !!ev && String(ev.status || '') !== 'closed' && !eventHidden(db, aid, id, fg) }
+  const visible = (id) => { const ev = evs.get(id); return !!ev && String(ev.status || '') !== 'closed' && !hiddenEventIds.has(id) }
 
   const causes = all
     .filter((e) => e.to_id === seedId && CAUSAL.includes(e.kind) && e.kind !== 'contradict' && e.direction === 'forward' && e.status === 'confirmed' && visible(e.from_id))
