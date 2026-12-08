@@ -708,6 +708,12 @@ export function createActionTools({ getDb, getAgentId, getAgentIdForSession, get
         if (!d || !a) return { ok: false, text: '现在查不了。' }
         const refused = gateRefusal(exec)
         if (refused) return { refused }
+        // W5：工具随 event.causal.inject 出现。关着、或旗标读不出来，都不读边表。
+        let injectOn = false
+        try { injectOn = String(getFlag(d, 'event.causal.inject') || 'off') === 'on' } catch { injectOn = false }
+        if (!injectOn) {
+          return { ok: false, text: '因果线开关关着（event.causal.inject=off），现在不读边；要追问先开这个开关。' }
+        }
         const x = args || {}
         return eventTrace(d, a, { query: String(x.query || ''), eventId: String(x.event_id || ''), ask: String(x.ask || 'all') })
       },

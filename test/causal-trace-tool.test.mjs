@@ -21,13 +21,15 @@ addEvent(db, { id: 'X', title: '调整起名和切分', cues: ['落差切分'], 
 addEdge(db, { from: 'A', to: 'X', kind: 'cause', pull: 0.9, confidence: 0.9, evidence: '追问刚定的规则没生效', reason: JSON.stringify({ why: '追问规则', frag: 'raw_X_0' }) })
 
 let gate = { ok: true }
-// W5（2026-12-08）：event_trace 随 event.causal.inject 出现——测试里开 on 才读边（off 时工具会拒绝）。
-db.prepare("INSERT INTO flags(key,value) VALUES('event.causal.inject','on') ON CONFLICT(key) DO UPDATE SET value='on'").run()
 const tools = createActionTools({ getDb: () => db, getAgentId: () => AID, gateSearch: () => gate })
 const tool = tools.find((t) => t.name === 'event_trace')
 ok('工具存在，并和别的行动工具一样有 description / parameters / output.schema / render / execute', !!tool && tool.description && tool.parameters && tool.output.schema && typeof tool.output.render === 'function' && typeof tool.execute === 'function')
 ok('不抢 memory_search 的名字，两个都在', tools.some((t) => t.name === 'memory_search') && tools.filter((t) => t.name === 'event_trace').length === 1)
 ok('参数：ask 枚举 5 种问法，query / event_id 都不是必填', JSON.stringify(tool.parameters.properties.ask.enum) === '["why","after","settled","open","all"]' && !(tool.parameters.required || []).length, tool.parameters)
+
+const off = await tool.execute({ query: '说到落差切分', ask: 'why' }, {})
+ok('开关关着不读边', off.ok === false && String(off.text || '').includes('event.causal.inject') && !String(off.text || '').includes('定新切法'), off)
+db.prepare("INSERT INTO flags(key,value) VALUES('event.causal.inject','on') ON CONFLICT(key) DO UPDATE SET value='on'").run()
 
 const r1 = await tool.execute({ query: '说到落差切分', ask: 'why' }, {})
 ok('execute：query 撞到 X，why 问法列出因', r1.ok && r1.text.includes('因（并列，不融合）') && r1.text.includes('定新切法'), r1)

@@ -468,7 +468,7 @@
     {
       "file": "test/causal-trace-tool.test.mjs",
       "timeoutMs": 60000,
-      "expect": 13
+      "expect": 14
     },
     {
       "file": "test/w0-nightly.test.mjs",
