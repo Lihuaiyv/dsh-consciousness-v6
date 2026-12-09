@@ -763,6 +763,15 @@ const flagGet = (db, k) => { const r = db.prepare('SELECT value FROM flags WHERE
 const flagSet = (db, k, v) => db.prepare('INSERT INTO flags(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, String(v))
 
 export const isDone = (db, id, rubric = RUBRIC) => flagGet(db, fkey('done', rubric, id)) != null
+/** 清掉「影子期记下的 done」（payload.shadow=true），翻正式前跑一次——影子判的不能算判过。 */
+export function clearShadowDone(db, rubric = RUBRIC) {
+  const rows = db.prepare("SELECT key, value FROM flags WHERE key LIKE ?").all(`event.causal.link.${rubric}.done.%`)
+  let n = 0
+  for (const r of rows) {
+    try { if (JSON.parse(r.value).shadow === true) { db.prepare('DELETE FROM flags WHERE key=?').run(r.key); n++ } } catch { /* 坏值不动 */ }
+  }
+  return n
+}
 export const markDone = (db, id, payload = {}, rubric = RUBRIC) => flagSet(db, fkey('done', rubric, id), JSON.stringify({ ...payload, at: new Date().toISOString() }))
 export const failCount = (db, id, rubric = RUBRIC) => Number(flagGet(db, fkey('fail', rubric, id))) || 0
 export const bumpFail = (db, id, rubric = RUBRIC) => { const n = failCount(db, id, rubric) + 1; flagSet(db, fkey('fail', rubric, id), n); return n }
@@ -1076,7 +1085,7 @@ export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = ju
  * 判一件新事 B。**模型没给出可用输出 → 记 fail，不写 rejected、不写 done。**
  * 返回 { id, skipped?, failed?, calls, scope, picks, wrote:[{kind,status,from,to}], newLine }。
  */
-export async function judgeEvent(db, aid, B, { complete, judge = judgeTag(), params = {}, nowIso = new Date().toISOString(), canContinue = null, cf = false } = {}) {
+export async function judgeEvent(db, aid, B, { complete, judge = judgeTag(), params = {}, nowIso = new Date().toISOString(), canContinue = null, cf = false, shadow = false, revise = false, vote = 0 } = {}) {
   if (typeof complete !== 'function') throw new Error('judgeEvent 需要注入 complete')
   const out = { id: B.id, calls: 0, scope: 0, capped: false, picks: 0, wrote: [], newLine: false }
   // 2026-12-08（竖审 P1-4）：done 账里存了内容指纹；指纹变了（重切更新过内容）就重判，否则跳过。
@@ -1123,14 +1132,27 @@ export async function judgeEvent(db, aid, B, { complete, judge = judgeTag(), par
     const existing = pairRows(db, aid, A.id, B.id)
     if (existing.some((r) => String(r.judge || '').endsWith('@' + RUBRIC))) continue
     const fragsA = fragmentsOf(db, aid, A.id)
-    const pj = await judgePairLink({ A, B, fragsA, fragsB, complete, judge, nowIso, aid, cf })
+    const pj = await judgePairLink({ A, B, fragsA, fragsB, complete, judge, nowIso, aid, cf, revise, vote })
     out.calls += pj.calls
     if (pj.failed) return fail(pj.failed)
+    if (shadow) {
+      // 2026-12-09（v2/shadow）：只记账不写边——不开 done，下一轮还会重判（影子期就是要连续看）
+      if (!out.shadow) { out.shadow = []; }
+      out.shadow.push({ from: A.id, kind: pj.row.kind, status: pj.row.status, support: pj.support || '', calls: pj.calls })
+      continue
+    }
     const res = writeRow(db, aid, pj.row, { nowIso })
     if (res.wrote) out.wrote.push({ kind: res.row.kind, status: res.row.status, from: res.row.from_id, to: res.row.to_id, capped: res.capped })
   }
   // 「新起一条线」= 没连上任何读得到的边（confirmed / weak）
   out.newLine = !out.wrote.some((w) => w.status === 'confirmed' || w.status === 'weak')
+  if (shadow) {
+    // 影子：记一笔，不写边；但**要记 done**，否则同一件每夜重判、永远推不动。
+    // 翻正式时先清掉影子 done：clearShadowDone(db) 只删 payload.shadow=true 的那些。
+    flagSet(db, `event.causal.shadow.${RUBRIC}.${B.id}`, JSON.stringify({ at: nowIso, revise, vote, pairs: out.shadow || [] }))
+    markDone(db, B.id, { shadow: true, pairs: out.pairs, sig: eventSig(B) })
+    return { ...out, shadowed: (out.shadow || []).length }
+  }
   markDone(db, B.id, { picks: out.picks, pairs: out.pairs, wrote: out.wrote.length, sig: eventSig(B) })
   return out
 }
@@ -1138,12 +1160,13 @@ export async function judgeEvent(db, aid, B, { complete, judge = judgeTag(), par
 /** 判一天：按 start_at 先后逐件；封口的件（status='closed'）不判。 */
 export async function judgeDay(db, aid, day, opt = {}) {
   const rows = db.prepare("SELECT id, session_id, day, start_at, end_at, title, summary, quotes, cues, status, extra FROM events_v2 WHERE agent_id=? AND day=? AND COALESCE(status,'')<>'closed' ORDER BY start_at").all(aid, day)
-  const sum = { day, events: rows.length, judged: 0, skipped: 0, failed: 0, stopped: false, calls: 0, wrote: 0, byKind: {}, byStatus: {} }
+  const sum = { day, events: rows.length, judged: 0, skipped: 0, failed: 0, stopped: false, calls: 0, wrote: 0, shadowed: 0, byKind: {}, byStatus: {} }
   for (const B of rows) {
     if (opt.canContinue && !opt.canContinue()) { sum.stopped = true; break }
     const r = await judgeEvent(db, aid, B, opt)
     try { refreshTickLock(db, opt.lockToken) } catch { /* 续不上就等它过期 */ }
     sum.calls += r.calls || 0
+    if (r.shadowed) sum.shadowed = (sum.shadowed || 0) + r.shadowed
     if (r.skipped) { sum.skipped++; continue }
     if (r.failed) { sum.failed++; continue }
     if (r.stopped) { sum.stopped = true; break }

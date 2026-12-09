@@ -443,7 +443,7 @@
     {
       "file": "test/causal-link-pipeline.test.mjs",
       "timeoutMs": 90000,
-      "expect": 72
+      "expect": 75
     },
     {
       "file": "test/causal-link-intra.test.mjs",

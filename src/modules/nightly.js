@@ -117,7 +117,14 @@ export async function causalLinkStep(db, aid, { opt = {} } = {}) {
     if (!days.length) return { ok: true, swept, days: 0 }
     const complete = typeof opt.causalComplete === 'function' ? opt.causalComplete : L.localCompleteFor(db)
     const canContinue = () => true
-    const sum = await L.judgeDay(db, aid, days[0], { complete, canContinue, lockToken: tok })
+    // 2026-12-09（v2/shadow）：影子期只记账不写边；修正/投票也走开关，默认全关
+    let shadowOn = false
+    let reviseOn = false
+    let voteN = 0
+    try { shadowOn = String(getFlag(db, 'event.causal.shadow') || 'off') === 'on' } catch { shadowOn = false }
+    try { reviseOn = String(getFlag(db, 'event.causal.revise') || 'off') === 'on' } catch { reviseOn = false }
+    try { voteN = Number(getFlag(db, 'event.causal.vote') || 0) || 0 } catch { voteN = 0 }
+    const sum = await L.judgeDay(db, aid, days[0], { complete, canContinue, lockToken: tok, shadow: shadowOn, revise: reviseOn, vote: voteN })
     let intra = null
     if (intraOn && !sum.stopped) {
       try { intra = await L.judgeIntraDay(db, aid, days[0], { complete, canContinue, lockToken: tok }) } catch (e) { intra = { error: String((e && e.message) || e).slice(0, 120) } }
@@ -127,6 +134,7 @@ export async function causalLinkStep(db, aid, { opt = {} } = {}) {
       // 2026-12-08（横审 P2-1）：别占用 `skipped` 这个「跳过标记」的字段（_summary 用 !!skipped 判），
       // 事件级的跳过数单独叫 skippedEvents。
       skippedEvents: sum.skipped, failed: sum.failed, calls: sum.calls, wrote: sum.wrote,
+      shadow: sum.shadowed || 0, shadowOn, reviseOn, vote: voteN,
       byKind: sum.byKind, byStatus: sum.byStatus, stopped: sum.stopped, intra,
     }
   } finally { L.releaseTickLock(db, tok) }

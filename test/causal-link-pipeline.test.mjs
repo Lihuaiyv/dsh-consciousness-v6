@@ -6,7 +6,7 @@
  */
 import { blockOf, BLOCK } from '../src/modules/queue_policy.js'
 import {
-  RUBRIC, judgeEvent, judgeDay, daysToJudge, sweepDangling, loadEvent, isDone, failCount, judgeTag, FAIL_MAX, CAPS, pairRows,
+  RUBRIC, judgeEvent, judgeDay, daysToJudge, sweepDangling, loadEvent, isDone, failCount, judgeTag, FAIL_MAX, CAPS, pairRows, clearShadowDone,
 } from '../src/modules/event_causal_link.js'
 import { makeDb, addEvent, addEdge, checker, AID } from './lib-causal-fixture.mjs'
 
@@ -460,5 +460,17 @@ for (const [name, seam, want] of [
 
 // ---- 11 队列块 ----
 ok('队列块：causal: 标签归夜间整理块（块 3）', ['causal:triage', 'causal:seam', 'causal:cf', 'causal:intra'].every((l) => blockOf(l) === BLOCK.night), ['causal:triage'].map((l) => blockOf(l)))
+
+// ---- shadow：只记账不写边 ----
+{
+  const T = makeDb('p_shadow')
+  const { B } = seed(T)
+  const f = fake({ triage: T1, seam: SEAM_CAUSE, cf: 'x' })
+  const r = await judgeEvent(T.db, AID, B, { ...OPT, complete: f.complete, shadow: true, revise: true, vote: 3 })
+  ok('影子：走完整判、但一条边都不写', r.calls >= 2 && edges(T.db).length === 0, r)
+  ok('影子：记了「影子 done」（否则同一件每夜重判）', isDone(T.db, 'B') === true && r.shadowed === 1)
+  ok('影子：clearShadowDone 之后回到「没判过」，可以翻正式重判', clearShadowDone(T.db) === 1 && isDone(T.db, 'B') === false)
+  T.close()
+}
 
 done()
