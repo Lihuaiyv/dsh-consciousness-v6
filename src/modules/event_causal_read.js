@@ -18,6 +18,15 @@ const extraOf = (r) => { try { return JSON.parse((r && r.extra) || '{}') || {} }
 const clip = (s, n) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n)
 const reasonOf = (e) => { try { return JSON.parse((e && e.reason) || '{}') || {} } catch { return {} } }
 const q = (s) => `「${s}」`
+/** 2026-12-09（W4.5/L2）：件名兜底——占位标题（「一件没命名的事…」/空）用 quotes[0]/summary 前 18 字，不写库。 */
+export function nameOf(ev) {
+  const t = String((ev && ev.title) || '').trim()
+  if (t && !t.startsWith('一件没命名的事')) return t
+  let q0 = ''
+  try { const qs = JSON.parse((ev && ev.quotes) || '[]'); if (Array.isArray(qs) && qs.length) q0 = String(qs[0] || '').trim() } catch { /* 老库没有 */ }
+  const s = q0 || String((ev && ev.summary) || '').trim()
+  return s ? s.slice(0, 18) : (t || '（没命名）')
+}
 /** 句末标点去掉（拼句时统一加「。」，免得出现「。。」）。 */
 const tidy = (s) => String(s || '').replace(/[。．.;；，,！!？?\s]+$/, '')
 /** 模型写的理由里常带「A / B」（判的时候的代号），读给人听没有意义——带代号的整句不要。 */
@@ -144,12 +153,12 @@ function loadEvents(db, aid, ids) {
     // 状态以 event_state 为准，events_v2.status 只是副本；老库没有状态表就退回本表。
     let rows = []
     try {
-      rows = db.prepare(`SELECT e.id, e.session_id, e.day, e.start_at, e.end_at, e.title, e.summary,
+      rows = db.prepare(`SELECT e.id, e.session_id, e.day, e.start_at, e.end_at, e.title, e.summary, e.quotes,
         COALESCE(s.status, e.status) AS status, e.extra
         FROM events_v2 e LEFT JOIN event_state s ON s.event_id = e.id
         WHERE e.agent_id=? AND e.id IN (${ph})`).all(aid, ...part)
     } catch {
-      rows = db.prepare(`SELECT id, session_id, day, start_at, end_at, title, summary, status, extra FROM events_v2 WHERE agent_id=? AND id IN (${ph})`).all(aid, ...part)
+      rows = db.prepare(`SELECT id, session_id, day, start_at, end_at, title, summary, quotes, status, extra FROM events_v2 WHERE agent_id=? AND id IN (${ph})`).all(aid, ...part)
     }
     for (const r of rows) out.set(r.id, r)
   }
@@ -249,7 +258,7 @@ export function traceOf(db, aid, seedId, { nowMs = Date.now(), forgotten = null,
   const last = down.length ? down[down.length - 1].ev : seed
   const idle = aliveScore(last, nowMs) < P.idleAlive
   const openEnd = !down.length && !closedBy
-  const edgeIds = [...causes.map((c) => c.edge.id), ...down.map((d) => d.edge.id), ...related.map((r) => r.edge.id), ...conflicts.map((c) => c.edge.id)]
+  const edgeIds = [...causes.map((c) => c.edge.id), ...down.map((d) => d.edge.id), ...conflicts.map((c) => c.edge.id)]
   return { seed, causes, down, related, closedBy, conflicts, inside, now: { ev: last, idle }, openEnd, edgeIds }
 }
 
@@ -273,21 +282,21 @@ export function lineOf(trace, { budget = READ.budget } = {}) {
   if (isEmptyTrace(trace)) return { text: '', chars: 0 }
   const build = ({ inside = true, related = true, hop2 = true, causes = trace.causes.length }) => {
     const parts = []
-    const me = q(trace.seed.title)
+    const me = q(nameOf(trace.seed))
     const cs = trace.causes.slice(0, causes)
     // 线总是点名它说的是哪件事：独立注入时前面没有别的句子交代「这件事」是谁
     if (cs.length === 1) {
       const why = cleanWhy(reasonOf(cs[0].edge).why, 30)
-      parts.push(`${me}是接着${q(cs[0].ev.title)}来的${why ? '——' + why : ''}`)
-    } else if (cs.length > 1) parts.push(`${me}的因有${cs.length}个：${cs.map((c) => q(c.ev.title)).join('')}`)
+      parts.push(`${me}是接着${q(nameOf(cs[0].ev))}来的${why ? '——' + why : ''}`)
+    } else if (cs.length > 1) parts.push(`${me}的因有${cs.length}个：${cs.map((c) => q(nameOf(c.ev))).join('')}`)
     if (trace.down.length) {
       const d0 = trace.down[0]
-      let s = (AFTER[d0.edge.kind] || AFTER.cause)(d0.ev.title)
-      if (hop2 && trace.down.length > 1) s += `，再往后是${q(trace.down[1].ev.title)}`
+      let s = (AFTER[d0.edge.kind] || AFTER.cause)(nameOf(d0.ev))
+      if (hop2 && trace.down.length > 1) s += `，再往后是${q(nameOf(trace.down[1].ev))}`
       parts.push(s)
     }
-    if (trace.conflicts.length) parts.push(`未统一：${q(trace.seed.title)}与${trace.conflicts.map((c) => q(c.ev.title)).join('、')}`)
-    if (related && trace.related.length) parts.push(`接着有${trace.related.map((r) => q(r.ev.title)).join('')}（没证据说是它引出来的）`)
+    if (trace.conflicts.length) parts.push(`未统一：${q(nameOf(trace.seed))}与${trace.conflicts.map((c) => q(nameOf(c.ev))).join('、')}`)
+    if (related && trace.related.length) parts.push(`之后记到${trace.related.map((r) => q(nameOf(r.ev))).join('')}（没证据说是它引出来的）`)
     if (trace.openEnd) parts.push(trace.now.idle ? '记到这儿，之后搁着了' : '记到这儿，后面没记下直接的后续')
     if (inside && trace.inside.length) { const w = [...new Set(trace.inside.map((i) => cleanWhy(i.why)).filter(Boolean))]; if (w.length) parts.push(`中途：${w.join('；')}`) }
     if (parts.length && !parts[0].includes(me)) parts[0] = `${me}：${parts[0]}`
@@ -311,28 +320,28 @@ export function lineOf(trace, { budget = READ.budget } = {}) {
 export function traceText(trace, { ask = 'all', budget = READ.traceBudget } = {}) {
   if (!trace) return '没找到这件事（或它已被忘记）。'
   const L = []
-  L.push(`${q(trace.seed.title)}（${String(trace.seed.day || '').slice(5)}${trace.seed.status ? '，' + trace.seed.status : ''}）`)
+  L.push(`${q(nameOf(trace.seed))}（${String(trace.seed.day || '').slice(5)}${trace.seed.status ? '，' + trace.seed.status : ''}）`)
   const want = (k) => ask === 'all' || ask === k
   if (want('why')) {
     if (trace.causes.length) {
       L.push('因（并列，不融合）：')
-      for (const c of trace.causes) L.push(`- ${q(c.ev.title)}｜${c.edge.kind}｜${clip(c.edge.evidence, 40)}`)
+      for (const c of trace.causes) L.push(`- ${q(nameOf(c.ev))}｜${c.edge.kind}｜${clip(c.edge.evidence, 40)}`)
     } else L.push('因：没找到直接证据（不等于没有）。')
     if (trace.inside.length) L.push('事内转折：' + trace.inside.map((i) => `${i.kind}｜${i.why}`).join('；'))
   }
   if (want('after')) {
-    if (trace.down.length) for (const d of trace.down) L.push(`后来：${(AFTER[d.edge.kind] || AFTER.cause)(d.ev.title)}｜${clip(extraOf(d.ev).result, 40)}`)
-    else if (trace.related.length) L.push('接着有（没证据说是它引出来的）：' + trace.related.map((r) => q(r.ev.title)).join(''))
+    if (trace.down.length) for (const d of trace.down) L.push(`后来：${(AFTER[d.edge.kind] || AFTER.cause)(nameOf(d.ev))}｜${clip(extraOf(d.ev).result, 40)}`)
+    else if (trace.related.length) L.push('之后记到（没证据说是它引出来的）：' + trace.related.map((r) => q(nameOf(r.ev))).join(''))
     else L.push('后来：记到这儿，没记下直接的后续。')
   }
   if (want('settled')) {
-    if (trace.closedBy) L.push(`收口：${(AFTER[trace.closedBy.edge.kind] || AFTER.resolve)(trace.closedBy.ev.title)}`)
-    else if (trace.conflicts.length) L.push('未统一：' + trace.conflicts.map((c) => q(c.ev.title)).join('、'))
+    if (trace.closedBy) L.push(`收口：${(AFTER[trace.closedBy.edge.kind] || AFTER.resolve)(nameOf(trace.closedBy.ev))}`)
+    else if (trace.conflicts.length) L.push('未统一：' + trace.conflicts.map((c) => q(nameOf(c.ev))).join('、'))
     else L.push('收口：没记到收口，不等于还开着。')
   }
   if (want('open')) {
     const idle = trace.now.idle
-    L.push(`现在到哪：${q(trace.now.ev.title)}${idle ? '（已搁着）' : ''}${trace.conflicts.length ? '；有未统一的对立说法' : ''}`)
+    L.push(`现在到哪：${q(nameOf(trace.now.ev))}${idle ? '（已搁着）' : ''}${trace.conflicts.length ? '；有未统一的对立说法' : ''}`)
   }
   let s = L.join('\n')
   if (s.length > budget) s = s.slice(0, budget - 1) + '…'

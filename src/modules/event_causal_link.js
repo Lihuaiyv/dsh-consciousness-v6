@@ -134,8 +134,10 @@ export function verifyEvidence(evidence, fragsA, fragsB, { minLen = EVIDENCE_MIN
   // 2026-12-08（主人：「放松一些，让边连得更多」）：原话之外也认「标题 + 摘要」——模型常抄的是摘要里的说法。
   // 命中标题/摘要时 frag 记空（不是原话碎片），写进 reason.verify='title'。
   const extraFrag = (t, tag) => (t ? [{ id: 'extra:' + tag, text: t }] : [])
-  const fA = [...extraFrag(extraA, 'A'), ...fragsA]
-  const fB = [...extraFrag(extraB, 'B'), ...fragsB]
+  // 2026-12-09（W4.5/J1）：原话放前、标题摘要放后——让 frag='' 真正表示「只有标题/摘要才有」，
+  // 不再被摘要先撞、把出处记空。
+  const fA = [...fragsA, ...extraFrag(extraA, 'A')]
+  const fB = [...fragsB, ...extraFrag(extraB, 'B')]
   const order = String(side).toUpperCase() === 'B' ? [['B', fB], ['A', fA]] : [['A', fA], ['B', fB]]
   const hit = (h) => h && { ...h, frag: String(h.frag).startsWith('extra:') ? '' : h.frag }
   const find = (ev) => {
@@ -181,7 +183,7 @@ export function longestRun(a, b) {
 }
 
 /** 太泛的词当「共同对象」没信息量（每件事都有）。只挡模型自己点的 shared，不参与别的判断。 */
-const SHARED_GENERIC = new Set(['模型', '代码', '文档', '问题', '系统', '功能', '设计', '数据', '结果', '项目', '东西', '事情', '方案', '规则', '提示词', '脚本', '测试', '门禁', '记忆', '工作', '想法', '时候', '这个', '那个', '一下', '主人',
+const SHARED_GENERIC = new Set(['情绪', '日记', '心情', '记录', '声音', '重启', '今晚', '说话', '模型', '代码', '文档', '问题', '系统', '功能', '设计', '数据', '结果', '项目', '东西', '事情', '方案', '规则', '提示词', '脚本', '测试', '门禁', '记忆', '工作', '想法', '时候', '这个', '那个', '一下', '主人',
   '这些', '那些', '一个', '计划', '标签', '内容', '情况', '部分', '方面', '地方', '意思', '感觉', '今天', '现在', '继续', '怎么', '什么', '我们', '你们', '没有', '可以', '已经', '还是', '然后', '因为', '所以', '如果', '但是', '之前', '刚才', '下一步', '上一步', '对话', '讨论', '修改', '改动', '调整', '优化', '处理', '实现'])
 
 /**
@@ -455,8 +457,9 @@ export function parseTriage(raw, maxN, maxPicks = SCOPE.maxPicks) {
   return { picks, newLine: !!j.new_line }
 }
 
-export function seamText(A, B, seam) {
-  return `${briefOf('A', A)}\nA 的收尾：\n${seam.tail || '（无）'}\n\n${briefOf('B', B)}\nB 的开头：\n${seam.head || '（无）'}`
+export function seamText(A, B, seam, extraFacts = '') {
+  const extra = String(extraFacts || '').trim()
+  return `${briefOf('A', A)}\nA 的收尾：\n${seam.tail || '（无）'}\n\n${briefOf('B', B)}\nB 的开头：\n${seam.head || '（无）'}${extra ? '\n\n（补充信息，只作参考）\n' + extra : ''}`
 }
 
 /** 解析接缝判。null = 不可用（失败）；{relation:'none'} = 明确答了没关系。 */
@@ -676,8 +679,8 @@ export const judgeTag = (model = 'qwen2.5-14b') => `local:${model}@${RUBRIC}`
  * 因果族改由 uses（A 里被 B 用到的原话也要逐字核得上）把关。
  * 返回 { row, judged, verify, uses, cf, calls } 或 { failed:'seam', calls }。
  */
-export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = judgeTag(), nowIso = new Date().toISOString(), aid, cf: useCf = false }) {
-  const rawS = await call(complete, { system: SEAM_SYS, text: seamText(A, B, seamOf(fragsA, fragsB)), maxTokens: 400, label: 'causal:seam' })
+export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = judgeTag(), nowIso = new Date().toISOString(), aid, cf: useCf = false, extraFacts = '' }) {
+  const rawS = await call(complete, { system: SEAM_SYS, text: seamText(A, B, seamOf(fragsA, fragsB), extraFacts), maxTokens: 400, label: 'causal:seam' })
   let calls = 1
   const judged = parseSeam(rawS)
   if (!judged) return { failed: 'seam', calls }
