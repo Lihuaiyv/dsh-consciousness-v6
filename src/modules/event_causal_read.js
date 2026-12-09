@@ -375,6 +375,33 @@ export function recordInject(db, aid, r, { channel = 'chat' } = {}) {
 }
 
 /** event_trace 工具：query（一句话）或 eventId，ask 问法。返回 { ok, text }。 */
+/** 2026-12-09（W4.5/B）：方向性深链——why 逆箭头枚举 ≤3 跳的因、after 顺箭头枚举果，路径按分排序取前几条。只读。 */
+export function traceDeep(db, aid, seedId, { dir = 'why', hops = 3, nowMs = Date.now(), forgotten = null, edges = null, limit = 3 } = {}) {
+  const fg = forgotten || forgottenTurnIds(db, aid)
+  const all = (edges || liveEdges(db, aid)).filter((e) => !edgeHidden(db, e, fg))
+  const ids = new Set([seedId])
+  for (const e of all) { ids.add(e.from_id); ids.add(e.to_id) }
+  const evs = loadEvents(db, aid, [...ids])
+  const paths = []
+  const score = (t) => t.reduce((s, x) => s + Math.abs(Number(x.edge.pull) || 0.3) * (Number(x.ev.confidence) || 0.5), 0)
+  const walk = (cur, seen, trail) => {
+    if (trail.length >= hops) { paths.push(trail.slice()); return }
+    const outs = all
+      .filter((e) => (dir === 'why' ? e.to_id === cur : e.from_id === cur) && CAUSAL.includes(e.kind) && e.kind !== 'contradict' && e.direction === 'forward' && e.status === 'confirmed' && !seen.has(dir === 'why' ? e.from_id : e.to_id))
+      .sort((a, b) => score([{ ev: evs.get(b.to_id) || evs.get(b.from_id), edge: b }]) - score([{ ev: evs.get(a.to_id) || evs.get(a.from_id), edge: a }]))
+      .slice(0, 3)
+    if (!outs.length) { if (trail.length) paths.push(trail.slice()); return }
+    for (const e of outs) {
+      const next = dir === 'why' ? e.from_id : e.to_id
+      const ev = evs.get(next)
+      if (!ev || String(ev.status || '') === 'closed') continue
+      walk(next, new Set([...seen, next]), [...trail, { ev, edge: e }])
+    }
+  }
+  walk(seedId, new Set([seedId]), [])
+  return paths.sort((a, b) => score(b) - score(a)).slice(0, limit)
+}
+
 export function eventTrace(db, aid, { query = '', eventId = '', ask = 'all', nowMs = Date.now(), forgotten = null } = {}) {
   const fg = forgotten || forgottenTurnIds(db, aid)
   let id = String(eventId || '').trim()
@@ -385,6 +412,21 @@ export function eventTrace(db, aid, { query = '', eventId = '', ask = 'all', now
   }
   if (!id) return { ok: false, text: '没撞上任何一件事（换个说法，或给 event_id）。' }
   const tr = traceOf(db, aid, id, { nowMs, forgotten: fg })
+  // 2026-12-09（W4.5/B）：why/after 走方向性深链（3 跳 + 路径打分），失败回退浅版
+  if ((ask === 'why' || ask === 'after') && tr) {
+    try {
+      const paths = traceDeep(db, aid, id, { dir: ask === 'why' ? 'why' : 'after', nowMs, forgotten: fg })
+      if (paths.length) {
+        const lines = paths.map((path, i) => {
+          const names = [q(nameOf(tr.seed))].concat(path.map((x) => q(nameOf(x.ev))))
+          const kinds = path.map((x) => x.edge.kind).join(' → ')
+          return `${i + 1}. ${names.join(' → ')}（${kinds}）`
+        })
+        const head = ask === 'why' ? '为什么（逆着找因，最多 3 跳）' : '后来（顺着找果，最多 3 跳）'
+        return { ok: true, text: `${head}：\n${lines.join('\n')}\n（下面是原来那句线。）\n${traceText(tr, { ask })}`, seed: id }
+      }
+    } catch { /* 深链失败回退浅版 */ }
+  }
   const text = traceText(tr, { ask: ['why', 'after', 'settled', 'open', 'all'].includes(ask) ? ask : 'all' })
   return { ok: !!tr, text: hits.length > 1 ? text + `\n（还撞上了：${hits.slice(1, 3).map((h) => q(h.title)).join('')}）` : text, seed: id }
 }

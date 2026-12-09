@@ -679,7 +679,7 @@ export const judgeTag = (model = 'qwen2.5-14b') => `local:${model}@${RUBRIC}`
  * 因果族改由 uses（A 里被 B 用到的原话也要逐字核得上）把关。
  * 返回 { row, judged, verify, uses, cf, calls } 或 { failed:'seam', calls }。
  */
-export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = judgeTag(), nowIso = new Date().toISOString(), aid, cf: useCf = false, extraFacts = '' }) {
+export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = judgeTag(), nowIso = new Date().toISOString(), aid, cf: useCf = false, extraFacts = '', strictSide = false }) {
   const rawS = await call(complete, { system: SEAM_SYS, text: seamText(A, B, seamOf(fragsA, fragsB), extraFacts), maxTokens: 400, label: 'causal:seam' })
   let calls = 1
   const judged = parseSeam(rawS)
@@ -695,7 +695,7 @@ export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = ju
     const isCausal = CAUSAL.includes(judged.relation)
     // 2026-12-08（审查 P2-4）：因果族的证据和 uses 只认原话（标题/摘要不是「B 用了 A 的东西」）；
     // 放宽只给 related 的共同对象，与 r8 的注释一致。
-    verify = verifyEvidence(judged.evidence, fragsA, fragsB, { side: judged.side, extraA: isCausal ? '' : extraA, extraB: isCausal ? '' : extraB })
+    verify = verifyEvidence(judged.evidence, fragsA, fragsB, { side: strictSide && isCausal ? 'B' : judged.side, extraA: isCausal ? '' : extraA, extraB: isCausal ? '' : extraB })
     if (judged.relation === 'related' || isCausal) shared = verifyShared(judged.shared, fragsA, fragsB, isCausal ? '' : extraA, isCausal ? '' : extraB)
     if (isCausal) {
       uses = verifyEvidence(judged.uses, fragsA, [], { extraA: '' })
