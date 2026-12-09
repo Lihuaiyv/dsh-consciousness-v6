@@ -7,7 +7,7 @@ import {
   CAUSAL, KINDS, TIER_PULL, SCOPE, normKind, pullOf, parseJson, orient, verifyEvidence, verifyStrictSide, seamOf, aliveScore, cliffCut,
   buildScope, diffuse, verifyShared, longestRun, loadEvent, parseTriage, parseSeam, parseCf, triageText,
   sentenceAround, locateAnchor, sharedCandidates, parseStage1, seamText, buildRow, judgePairLink,
-  sentenceCandidates, parsePick,
+  sentenceCandidates, parsePick, parseSuggest, suggestLink, votePair,
 } from '../src/modules/event_causal_link.js'
 import { makeDb, addEvent, addEdge, checker, AID } from './lib-causal-fixture.mjs'
 
@@ -341,6 +341,45 @@ mk('B2', { day: '2026-11-20', start: '10:00', end: '10:10', session: 'sz', cues:
     const complete5 = async (a) => { if (a.label === 'causal:uses-pick') return '{"n":2}'; return '{"relation":"cause","arrow":"A_to_B","tier":2,"anchor":"完全不相干","side":"B","uses":"一句话都不在原文里呀","shared_n":0}' }
     const j5 = await judgePairLink({ A: A4, B: B4, fragsA: fa4, fragsB: fb5, complete: complete5, aid: 'g', pointThenTake: true, usesPick: true })
     ok('uses 补选·护栏：挑的那句和 B 没有共同具体词 → 不算（不确认因果）', !j5.uses.ok && j5.row.status !== 'confirmed')
+  }
+  // ---- v2：整段抽 / 修正 / 自一致性（W4.6） ----
+  {
+    const A6 = { id: 'a9', title: 'A', summary: 's1', start_at: '2026-12-01T09:00:00Z', end_at: '2026-12-01T10:00:00Z' }
+    const B6 = { id: 'b9', title: 'B', summary: 's2', start_at: '2026-12-01T10:30:00Z', end_at: '2026-12-01T11:00:00Z' }
+    const fa6 = [{ id: 'fa1', text: '我把抽屉格的词改好了，去吃饭。' }]
+    const fb6 = [{ id: 'fb1', text: '抽屉格怎么还有空的？' }]
+
+    const s1 = parseSuggest('{"links":[{"kind":"cause","uses_anchor":"抽屉格的词","b_anchor":"抽屉格"},{"kind":"bogus","uses_anchor":"x","b_anchor":"y"}]}')
+    ok('整段抽解析：只留词表内的、带锚点的链接', s1 && s1.links.length === 1 && s1.links[0].kind === 'cause')
+    ok('整段抽解析：垃圾 / 空 links → null 或 none', parseSuggest('x') === null && parseSuggest('{"links":[]}').none === true)
+
+    const sg = await suggestLink({ A: A6, B: B6, fragsA: fa6, fragsB: fb6, complete: async () => '{"links":[{"kind":"cause","uses_anchor":"抽屉格的词","b_anchor":"抽屉格"},{"kind":"related","uses_anchor":"根本不在原文的话","b_anchor":"抽屉格"}]}' })
+    ok('整段抽：锚点回原文取整句，核不上的链接丢掉', sg.judged.relation === 'cause' && sg.judged.uses.includes('我把抽屉格的词改好了') && sg.judged.evidence.includes('抽屉格怎么还有空的') && sg.calls === 1)
+
+    const jl = await judgePairLink({ A: A6, B: B6, fragsA: fa6, fragsB: fb6, complete: async () => '{"links":[{"kind":"cause","uses_anchor":"抽屉格的词","b_anchor":"抽屉格"}]}', aid: 'g', listwise: true })
+    ok('整段抽接线：cause → confirmed，evidence/uses 都是整句原话', jl.row.status === 'confirmed' && jl.row.kind === 'cause' && jl.row.evidence.includes('抽屉格怎么还有空的'))
+
+    const callsR = []
+    const completeR = async (a) => { callsR.push(a.label); if (a.label === 'causal:uses-pick') return '{"n":1}'; return '{"relation":"cause","arrow":"A_to_B","tier":2,"anchor":"抽屉格怎么还有空的？","side":"B","uses":"这句原文里根本没有","shared_n":1}' }
+    const jr2 = await judgePairLink({ A: A6, B: B6, fragsA: fa6, fragsB: fb6, complete: completeR, aid: 'g', revise: true })
+    ok('修正：uses 核不上时带原因再问一次，挑中候选句 → confirmed', callsR.includes('causal:uses-pick') && jr2.row.status === 'confirmed' && jr2.row.reason.includes('改好了'))
+
+    const seq = [
+      '{"relation":"cause","arrow":"A_to_B","tier":2,"anchor":"抽屉格怎么还有空的？","side":"B","uses":"我把抽屉格的词改好了，去吃饭。","shared_n":1}',
+      '{"relation":"cause","arrow":"A_to_B","tier":2,"anchor":"抽屉格怎么还有空的？","side":"B","uses":"我把抽屉格的词改好了，去吃饭。","shared_n":1}',
+      '{"relation":"related","anchor":"抽屉格怎么还有空的？","side":"B","shared_n":1}',
+    ]
+    let k = 0
+    const jv = await judgePairLink({ A: A6, B: B6, fragsA: fa6, fragsB: fb6, complete: async () => seq[Math.min(k++, seq.length - 1)], aid: 'g', vote: 3 })
+    ok('自一致性：3 次里 2 次说因果 → 取多数，确认因果', jv.calls === 3 && jv.row.status === 'confirmed' && jv.row.kind === 'cause')
+
+    let m = 0
+    const seq2 = [
+      '{"relation":"cause","arrow":"A_to_B","tier":2,"anchor":"抽屉格","side":"B","uses":"我把抽屉格的词改好了，去吃饭。","shared_n":1}',
+      '{"relation":"related","anchor":"抽屉格","side":"B","shared_n":1}',
+    ]
+    const jv2 = await judgePairLink({ A: A6, B: B6, fragsA: fa6, fragsB: fb6, complete: async () => seq2[Math.min(m++, seq2.length - 1)], aid: 'g', vote: 2 })
+    ok('自一致性：平票 → 取保守（不确认因果）', jv2.calls === 2 && jv2.row.status !== 'confirmed')
   }
 }
 

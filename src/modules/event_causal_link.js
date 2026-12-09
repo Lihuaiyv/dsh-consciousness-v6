@@ -628,7 +628,86 @@ export const USE_PICK_SYS = `给你 A 这个事件末尾的几句原话（带编
 只选 B 真正用到（引用、执行、验收、追问）的那一句的编号；找不到就输出 0。
 只输出 JSON：{"n":编号}`
 
-/** 解析接缝判。null = 不可用（失败）；{relation:'none'} = 明确答了没关系。 */
+/** 判边 v2「自一致性投票」：跑 times 次，族取多数；两次不同 → 保守判 related。只对因果候选补跑。 */
+export async function votePair(run, { times = 3 } = {}) {
+  const first = await run()
+  if (!first || first.failed) return first
+  if (!first.judged || !CAUSAL.includes(first.judged.relation)) return { ...first, votes: 1 }
+  const all = [first]
+  for (let i = 1; i < times; i++) { try { all.push(await run()) } catch { /* 少一票不影响 */ } }
+  const famOf = (r) => (r && r.judged && CAUSAL.includes(r.judged.relation) ? 'causal' : 'related')
+  const counts = new Map()
+  for (const r of all) { const f = famOf(r); counts.set(f, (counts.get(f) || 0) + 1) }
+  const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]
+  if (top && top[1] >= 2 && top[0] === 'causal') {
+    const hit = all.find((r) => r && r.judged && CAUSAL.includes(r.judged.relation))
+    return { ...hit, votes: all.length }
+  }
+  const rel = all.find((r) => r && r.judged && r.judged.relation === 'related') || all[0]
+  if (!rel || !rel.row) return { ...rel, votes: all.length }
+  let keep = {}
+  try { keep = JSON.parse(rel.row.reason || '{}') || {} } catch { /* 留空 */ }
+  const row = { ...rel.row, kind: 'related', pull: 0.2, status: rel.verify && rel.verify.ok ? 'weak' : 'candidate', reason: JSON.stringify({ ...keep, verify: rel.verify && rel.verify.ok ? 'ok' : 'miss', vote: `${counts.get('causal') || 0}/${all.length}` }) }
+  return { ...rel, row, votes: all.length, votedRelated: true }
+}
+
+/** 2026-12-09（W4.6/v2）：整段抽（Suggest 段）。给 A 的收尾 + B 的全文，让它只列「B 用了 A 的哪几样」，锚点由代码回原文取整句。 */
+export const SUGGEST_SYS = `你是事件关系判断员。给你 A（较早）和 B（较晚）两件事：A 的标题/摘要和收尾原话，B 的标题/摘要和**全文**原话。
+先看 B 在做什么，再看它有没有用到 A 里的具体东西（一个数、一个规则、一个文件、一个结论）。
+输出 0~3 条候选关系（拿不准就少写，写不出来就空）：
+- cause：B 用了 A 的具体东西；enable：A 铺好路 B 才做；revise：B 补充/改写了 A 的结论；resolve：B 回答了 A 留下的问题；related：同一对象但没用 A 的产出。
+每条给两个**短锚点**（各 6~20 字，不是整句、不带「主人：」前缀）：uses_anchor 在 A 原文里，b_anchor 在 B 原文里。
+只输出 JSON：{"links":[{"kind":"cause|enable|revise|resolve|related","uses_anchor":"","b_anchor":""}],"none":false}`
+
+/** 解析整段抽的结果。null = 不可用。 */
+export function parseSuggest(raw) {
+  const j = parseJson(raw)
+  if (!j || !Array.isArray(j.links)) return null
+  const links = []
+  for (const l of j.links) {
+    const kind = normKind(l && l.kind)
+    if (!KINDS.includes(kind) || kind === 'none') continue
+    const ua = String((l && (l.uses_anchor || l.uses)) || '').trim()
+    const ba = String((l && (l.b_anchor || l.evidence || l.anchor)) || '').trim()
+    if (!ua && !ba) continue
+    links.push({ kind, usesAnchor: ua, bAnchor: ba })
+    if (links.length >= 3) break
+  }
+  return { links, none: !!j.none || links.length === 0 }
+}
+
+/** 跑整段抽：锚点回原文取整句，核不上的链接直接丢；一条都不剩 = none。 */
+export async function suggestLink({ A, B, fragsA, fragsB, complete, calls = 0 }) {
+  const text = [
+    briefOf('A', A),
+    `A 的收尾：\n${seamOf(fragsA, fragsB).tail || '（无）'}`,
+    '',
+    briefOf('B', B),
+    `B 的全文：\n${String((fragsB || []).map((f) => f.text).join('\n')).slice(0, 2000) || '（无）'}`,
+  ].join('\n')
+  const raw = await call(complete, { system: SUGGEST_SYS, text, maxTokens: 500, label: 'causal:suggest' })
+  calls++
+  const s = parseSuggest(raw)
+  if (!s) return { failed: 'suggest', calls }
+  const picked = []
+  for (const l of s.links) {
+    const u = l.usesAnchor ? sentenceAround(fragsA, l.usesAnchor) : null
+    const b = l.bAnchor ? sentenceAround(fragsB, l.bAnchor) : null
+    if (!u || !b) continue
+    picked.push({ kind: l.kind, uses: u.text, usesFrag: u.frag, evidence: b.text, why: '' })
+  }
+  if (!picked.length) return { judged: { relation: 'none', why: '整段抽没给出可核上的链接' }, calls }
+  const p = picked[0]
+  const arrow = p.kind === 'related' || p.kind === 'contradict' ? 'unknown' : 'A_to_B'
+  return {
+    judged: {
+      relation: p.kind, arrow, tier: 2, confidence: 0.6,
+      evidence: p.evidence, uses: p.uses, shared: '', sharedN: 0,
+      side: 'B', why: p.why, also: [],
+    },
+    calls,
+  }
+}
 export function parseSeam(raw) {
   const j = parseJson(raw)
   if (!j) return null
@@ -870,10 +949,10 @@ export const judgeTag = (model = 'qwen2.5-14b') => `local:${model}@${RUBRIC}`
  * 因果族改由 uses（A 里被 B 用到的原话也要逐字核得上）把关。
  * 返回 { row, judged, verify, uses, cf, calls } 或 { failed:'seam', calls }。
  */
-export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = judgeTag(), nowIso = new Date().toISOString(), aid, cf: useCf = false, extraFacts = '', strictSide = false, pointThenTake = false, looseRelated = false, twoStage = false, usesPick = false }) {
+export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = judgeTag(), nowIso = new Date().toISOString(), aid, cf: useCf = false, extraFacts = '', strictSide = false, pointThenTake = false, looseRelated = false, twoStage = false, usesPick = false, listwise = false, revise = false, vote = 0 }) {
   const seam = seamOf(fragsA, fragsB)
   // 2026-12-09（W4.6/P1）：共同对象不再是让模型凭空写，而是代码先算「两边原话都真有的候选」，模型只选编号
-  const cands = (pointThenTake || twoStage) ? sharedCandidates(fragsA, fragsB) : []
+  const cands = (pointThenTake || twoStage || listwise) ? sharedCandidates(fragsA, fragsB) : []
   let calls = 0
   let judged = null
   let fromStage1 = false
@@ -890,11 +969,39 @@ export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = ju
       fromStage1 = true
     }
   }
+  if (!judged && listwise) {
+    // 2026-12-09（v2/Suggest）：整段抽——A 的收尾 + B 的全文，只让它列用了 A 的哪几样
+    const sg = await suggestLink({ A, B, fragsA, fragsB, complete })
+    calls += sg.calls || 0
+    if (sg.failed) return { failed: sg.failed, calls }
+    judged = sg.judged
+    if (judged.relation !== 'none' && !judged.shared && cands.length) judged.sharedN = judged.sharedN || 1
+  }
   if (!judged) {
     const rawS = await call(complete, { system: pointThenTake ? SEAM_SYS_POINT : SEAM_SYS, text: seamText(A, B, seam, extraFacts, cands), maxTokens: 400, label: 'causal:seam' })
     calls++
     judged = parseSeam(rawS)
     if (!judged) return { failed: 'seam', calls }
+  }
+  // 2026-12-09（v2/自一致性）：判成因果的才补跑；族取多数，平票取保守（related）
+  if (!listwise && vote >= 2 && CAUSAL.includes(judged.relation)) {
+    const runs = [{ rel: judged.relation, j: judged }]
+    for (let i = 1; i < vote; i++) {
+      const r2 = await call(complete, { system: pointThenTake ? SEAM_SYS_POINT : SEAM_SYS, text: seamText(A, B, seam, extraFacts, cands), maxTokens: 400, label: 'causal:seam' })
+      calls++
+      const j2 = parseSeam(r2)
+      if (j2) runs.push({ rel: j2.relation, j: j2 })
+    }
+    const count = {}
+    for (const r of runs) count[r.rel] = (count[r.rel] || 0) + 1
+    const ranked = Object.entries(count).sort((a, b) => b[1] - a[1])
+    const top = ranked[0]
+    const tie = ranked.length > 1 && ranked[1][1] === top[1]
+    if (tie || top[1] * 2 <= runs.length) {
+      judged = { ...judged, relation: 'related', why: `${judged.why || ''}（投票不一致，取保守）` }
+    } else {
+      judged = runs.find((r) => r.rel === top[0]).j
+    }
   }
   // 编号 → 文本（候选一定是两边都真有的具体词，泛词根本没进来）
   if (judged.relation !== 'none' && !judged.shared && judged.sharedN > 0 && cands[judged.sharedN - 1]) judged.shared = cands[judged.sharedN - 1].text
@@ -925,7 +1032,7 @@ export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = ju
       // 2026-12-09（W4.6 实测）：因果的 uses 仍要求「整句逐字命中 A」——这是精度的主闸。
       // 放松成「指一个短语、代码扩句」实测让假因果从 3 条涨到 9 条、真命中不变（E11），所以不做。
       uses = verifyEvidence(judged.uses, fragsA, [], { extraA: '' })
-      if (usesPick && verify.ok && !uses.ok) {
+      if ((usesPick || revise) && verify.ok && !uses.ok) {
         // 抄不出整句没关系：把 A 末尾的候选句摆出来，只让它选编号（和 shared 同一个做法），代码取原句。
         const sents = sentenceCandidates(fragsA)
         if (sents.length) {
