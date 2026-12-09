@@ -429,7 +429,10 @@ export function triageText(B, scope, { firstChars = 150 } = {}) {
       n++
       nums.set(n, m)
       const e = extraOf(m)
-      return `#${n}「${m.title}」${String(m.day || '').slice(5)} ${m.status || ''}｜结果：${clip(e.result, 50)}`
+      // 2026-12-09（W4.5/E）：边界强度只当 triage 排序参考——这件结束到 B 开始隔了多久，给模型一个「近不近」的提示（不参与判关系）。
+      const gap = m.end_at && B.start_at ? Math.round((Date.parse(B.start_at) - Date.parse(m.end_at)) / 60000) : NaN
+      const gapTxt = Number.isFinite(gap) ? `｜隔 ${Math.max(0, gap)} 分钟` : ''
+      return `#${n}「${m.title}」${String(m.day || '').slice(5)} ${m.status || ''}｜结果：${clip(e.result, 50)}${gapTxt}`
     })
     return `线${i + 1}：${parts.join(' ← ')}`
   })
