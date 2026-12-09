@@ -4,7 +4,7 @@
  * 临时库，不联网，不碰真库。
  */
 import {
-  CAUSAL, KINDS, TIER_PULL, SCOPE, normKind, pullOf, parseJson, orient, verifyEvidence, seamOf, aliveScore, cliffCut,
+  CAUSAL, KINDS, TIER_PULL, SCOPE, normKind, pullOf, parseJson, orient, verifyEvidence, verifyStrictSide, seamOf, aliveScore, cliffCut,
   buildScope, diffuse, verifyShared, longestRun, loadEvent, parseTriage, parseSeam, parseCf, triageText,
 } from '../src/modules/event_causal_link.js'
 import { makeDb, addEvent, addEdge, checker, AID } from './lib-causal-fixture.mjs'
@@ -85,6 +85,20 @@ ok('核验：只改一个字也不成立（不是模糊匹配）', verifyEvidenc
   ok('longestRun：基本功', longestRun('abcdefg', 'xxcdefyy') === 'cdef' && longestRun('', 'x') === '' && longestRun('abc', 'xyz') === '')
 }
 ok('核验：两边都有时优先模型自称的 side', verifyEvidence('同样的一整句话在两边', [{ id: 'x', text: '同样的一整句话在两边' }], [{ id: 'y', text: '同样的一整句话在两边' }], { side: 'B' }).frag === 'y')
+
+// ---- 严格侧核验（W4.6/D，2026-12-09）：只在指定那一侧找，不跨侧兜底 ----
+{
+  const A = [{ id: 'fa1', text: '我把窗口固定成五句，门禁绿了。' }]
+  const B = [{ id: 'fb1', text: '怎么又变多了，不是只往块数少的一侧变吗？' }]
+  const inA = '我把窗口固定成五句，门禁绿了。'
+  const inB = '怎么又变多了，不是只往块数少的一侧变吗？'
+  // 对照：老 verifyEvidence 会回头查 A，所以 A 侧的证据「核得上」——但严格侧不行
+  ok('严格侧·对照：老核验会回头查 A（这就是 E10 没测到的原因）', verifyEvidence(inA, A, B, { side: 'B' }).ok === true && verifyEvidence(inA, A, B, { side: 'B' }).side === 'A')
+  ok('严格侧：证据只在 A、不在 B → 不成立，不回头兜底', verifyStrictSide(inA, B).ok === false)
+  ok('严格侧：证据在 B → 成立，side 恒为 B，frag 指到 B 的碎片', (() => { const v = verifyStrictSide(inB, B); return v.ok && v.side === 'B' && v.frag === 'fb1' })())
+  ok('严格侧：空碎片 / 空证据不炸', verifyStrictSide('', B).ok === false && verifyStrictSide(inB, []).ok === false)
+  ok('严格侧：分段命中仍复用老逻辑（抄了前缀 + 多行也能找到 B 里那段）', verifyStrictSide('主人：怎么又变多了，不是只往块数少的一侧变吗？', B).ok === true)
+}
 
 // ---- 接缝 ----
 {

@@ -167,6 +167,25 @@ export function verifyEvidence(evidence, fragsA, fragsB, { minLen = EVIDENCE_MIN
   return { ok: false, side: '', frag: '', evidence: '' }
 }
 
+/**
+ * 严格侧核验（2026-12-09 W4.6/D）：证据必须能在**指定的那一侧**逐字找到，不许回头查另一边。
+ *
+ * 为什么要有它：verifyEvidence 的 `side` 只是**搜索顺序**（先查 B，查不到照样回头查 A）。
+ * E10 当时拿 `side='B'` 当「严格证据侧」测，测的其实是顺序噪声（-3）——方法至今没被真正判过。
+ * 因果族的语义是「B 用了 A 的东西」，uses 已经只在 A 的碎片里找；证据这边也只在 B 侧找，
+ * 两边都不许跨侧兜底，才是真强制。
+ *
+ * @param {string} evidence 模型抄的证据原话
+ * @param {Array<{id:string,text:string}>} frags 只传被强制的那一侧（因果族传 B 的碎片）
+ * @param {{minLen?:number}} [opts]
+ * @returns {{ok:boolean, side:string, frag:string, evidence:string}} ok 时 side 恒为 'B'
+ */
+export function verifyStrictSide(evidence, frags, opts = {}) {
+  // 把另一侧传空：verifyEvidence 里 A 的候选列表为空，就只剩这一侧可查，不会跨侧兜底。
+  const v = verifyEvidence(evidence, [], frags || [], { ...opts, side: 'B' })
+  return { ...v, side: v.ok ? 'B' : '' }
+}
+
 /** a 和 b 之间最长的公共连续子串（DP，只留一行）。 */
 export function longestRun(a, b) {
   if (!a || !b) return ''
@@ -698,7 +717,11 @@ export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = ju
     const isCausal = CAUSAL.includes(judged.relation)
     // 2026-12-08（审查 P2-4）：因果族的证据和 uses 只认原话（标题/摘要不是「B 用了 A 的东西」）；
     // 放宽只给 related 的共同对象，与 r8 的注释一致。
-    verify = verifyEvidence(judged.evidence, fragsA, fragsB, { side: strictSide && isCausal ? 'B' : judged.side, extraA: isCausal ? '' : extraA, extraB: isCausal ? '' : extraB })
+    // 2026-12-09（W4.6/D）：strictSide 现在是**真强制**——因果族证据只在 B 的碎片里找，不回头查 A；
+    // 以前传 side:'B' 只是换搜索顺序（E10 那次等于没测）。
+    verify = strictSide && isCausal
+      ? verifyStrictSide(judged.evidence, fragsB)
+      : verifyEvidence(judged.evidence, fragsA, fragsB, { side: judged.side, extraA: isCausal ? '' : extraA, extraB: isCausal ? '' : extraB })
     if (judged.relation === 'related' || isCausal) shared = verifyShared(judged.shared, fragsA, fragsB, isCausal ? '' : extraA, isCausal ? '' : extraB)
     if (isCausal) {
       uses = verifyEvidence(judged.uses, fragsA, [], { extraA: '' })
