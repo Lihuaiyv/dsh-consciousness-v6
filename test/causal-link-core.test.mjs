@@ -6,6 +6,7 @@
 import {
   CAUSAL, KINDS, TIER_PULL, SCOPE, normKind, pullOf, parseJson, orient, verifyEvidence, verifyStrictSide, seamOf, aliveScore, cliffCut,
   buildScope, diffuse, verifyShared, longestRun, loadEvent, parseTriage, parseSeam, parseCf, triageText,
+  sentenceAround, locateAnchor, sharedCandidates, parseStage1, seamText, buildRow, judgePairLink,
 } from '../src/modules/event_causal_link.js'
 import { makeDb, addEvent, addEdge, checker, AID } from './lib-causal-fixture.mjs'
 
@@ -232,6 +233,83 @@ mk('B2', { day: '2026-11-20', start: '10:00', end: '10:10', session: 'sz', cues:
   ok('parseTriage：越界 / 重复 / 非整数丢掉，最多 4 个', (() => { const r = parseTriage('{"picks":[{"n":9},{"n":1},{"n":1},{"n":1.5},{"n":2},{"n":3},{"n":4},{"n":5},{"n":0}],"new_line":false}', 5); return r.picks.map((p) => p.n).join() === '1,2,3,4' })())
   ok('parseTriage：明确答「新起一条线」= 成功（不是失败）', (() => { const r = parseTriage('{"picks":[],"new_line":true}', 5); return r && r.picks.length === 0 && r.newLine === true })())
   ok('parseTriage：垃圾 / 缺字段 → null（失败）', parseTriage('我不知道', 5) === null && parseTriage('{"foo":1}', 5) === null && parseTriage('', 5) === null)
+}
+
+// ---- 「模型指位置、代码取原话」+ P2 二维（W4.6，2026-12-09） ----
+{
+  const fa = [{ id: 'fa1', text: '我把抽屉格的词改好了。然后去吃饭。' }]
+  const fb = [{ id: 'fb1', text: '抽屉格怎么还有空的？' }]
+  ok('指位置：锚点在 A 里 → 取到含它的整句（逐字）', (() => {
+    const h = sentenceAround(fa, '抽屉格的词')
+    return h && h.frag === 'fa1' && h.text.includes('抽屉格的词') && h.text.includes('改好了')
+  })())
+  ok('指位置：锚点跨句 → 取窗口，仍含锚点且逐字', (() => {
+    const h = sentenceAround([{ id: 'f2', text: '第一句话在这里。第二句有锚点ABC。第三句。' }], '句有锚点AB')
+    return h && h.text.includes('句有锚点AB')
+  })())
+  ok('指位置：锚点不在这一侧 → null', sentenceAround([{ id: 'fb1', text: '抽屉格怎么还有空的？' }], '吃饭') === null && sentenceAround(fa, '') === null)
+  ok('指位置：指定 A 找不到会回头找 B，并记下实际在哪侧', (() => {
+    const loc = locateAnchor('抽屉格怎么还有空的', 'A', fa, fb)
+    return loc.ok && loc.side === 'B' && loc.frag === 'fb1'
+  })())
+  ok('共同对象候选：两边都真有的具体词进候选', (() => {
+    const c = sharedCandidates(fa, fb)
+    return Array.isArray(c) && c.length >= 1 && c.some((x) => x.text.includes('抽屉格'))
+  })())
+  ok('共同对象候选：只有泛词 → 空（泛词根本不进候选）', sharedCandidates([{ id: 'x', text: '模型' }], [{ id: 'y', text: '模型' }]).length === 0)
+  ok('共同对象候选：两边没有共同片段 → 空', sharedCandidates([{ id: 'x', text: '抽屉格改好了' }], [{ id: 'y', text: '去看海' }]).length === 0)
+
+  ok('parseStage1：causal / related / none 都认，编号一并带回', (() => {
+    const a = parseStage1('{"relation":"causal","shared_n":2,"anchor":"abc"}')
+    const b = parseStage1('{"relation":"related","shared_n":0}')
+    const c = parseStage1('{"relation":"none"}')
+    return a && a.relation === 'causal' && a.sharedN === 2 && a.evidence === 'abc' && b && b.relation === 'related' && c && c.relation === 'none'
+  })())
+  ok('parseStage1：垃圾 / 词表外 → null（失败，不是 none）', parseStage1('x') === null && parseStage1('{"relation":"continue"}') === null && parseStage1('{"relation":""}') === null)
+
+  ok('parseSeam：锚点字段 anchor 落成 evidence，shared_n 带回', (() => {
+    const s = parseSeam('{"relation":"cause","arrow":"A_to_B","tier":2,"anchor":"抽屉格的词","side":"a","shared_n":3}')
+    return s && s.evidence === '抽屉格的词' && s.side === 'A' && s.sharedN === 3
+  })())
+  ok('接缝文本：带候选时把编号列出来', (() => {
+    const t = seamText({ title: 'A', summary: '' }, { title: 'B', summary: '' }, { tail: '', head: '' }, '', [{ text: '抽屉格' }, { text: '阈值' }])
+    return t.includes('共同对象候选') && t.includes('1) 抽屉格') && t.includes('2) 阈值')
+  })())
+
+  const A1 = { id: 'a1', end_at: '2026-12-01T10:00:00Z' }
+  const B1 = { id: 'b1', end_at: '2026-12-01T11:00:00Z' }
+  const jr = { relation: 'related', arrow: 'unknown', tier: 1, confidence: 0.5, evidence: 'x', uses: '', shared: 'y', why: 'w', also: [] }
+  const base = { A: A1, B: B1, judged: jr, uses: undefined, cf: undefined, judge: 'j@t', nowIso: 'x', aid: 'g' }
+  ok('P2：loose 时 related 证据核不上 → weak（不再一条读不到）', (() => {
+    const r = buildRow({ ...base, verify: { ok: false }, shared: { ok: false }, looseRelated: true, support: 'none' })
+    return r.kind === 'related' && r.status === 'weak' && JSON.parse(r.reason).verify === 'miss'
+  })())
+  ok('P2：不开 loose 时保持原行为（related 证据核不上 → rejected）', buildRow({ ...base, verify: { ok: false }, shared: { ok: false } }).status === 'rejected')
+  ok('P2：loose 时 related 共同对象核不上 → weak + shared:miss', (() => {
+    const r = buildRow({ ...base, verify: { ok: true, evidence: 'x' }, shared: { ok: false }, looseRelated: true })
+    return r.kind === 'related' && r.status === 'weak' && JSON.parse(r.reason).shared === 'miss'
+  })())
+  // ---- P3 两次判（先有没有关系，再是哪一族） ----
+  {
+    const A3 = { id: 'a9', title: 'A', summary: 's1', start_at: '2026-12-01T09:00:00Z', end_at: '2026-12-01T10:00:00Z' }
+    const B3 = { id: 'b9', title: 'B', summary: 's2', start_at: '2026-12-01T10:30:00Z', end_at: '2026-12-01T11:00:00Z' }
+    const fa3 = [{ id: 'fa1', text: '我把抽屉格的词改好了，去吃饭。' }]
+    const fb3 = [{ id: 'fb1', text: '抽屉格怎么还有空的？' }]
+    const calls = []
+    const complete = async (a) => {
+      calls.push(a.label)
+      if (a.label === 'causal:stage1') return '{"relation":"causal","anchor":"抽屉格","side":"B","shared_n":1}'
+      return '{"relation":"cause","arrow":"A_to_B","tier":2,"anchor":"抽屉格","side":"B","uses":"抽屉格的词","shared_n":1}'
+    }
+    const j = await judgePairLink({ A: A3, B: B3, fragsA: fa3, fragsB: fb3, complete, aid: 'g', twoStage: true, pointThenTake: true })
+    ok('两次判：先问关系、再问族（正是 2 次调用）', calls.length === 2 && calls[0] === 'causal:stage1' && calls[1] === 'causal:seam')
+    ok('两次判：锚点取原话 + uses 短语取原话 → cause confirmed，evidence 是整句', j.row.status === 'confirmed' && j.row.kind === 'cause' && j.row.evidence.includes('抽屉格'))
+    const calls2 = []
+    const complete2 = async (a) => { calls2.push(a.label); return '{"relation":"related","anchor":"抽屉格","side":"B","shared_n":1}' }
+    const j2 = await judgePairLink({ A: A3, B: B3, fragsA: fa3, fragsB: fb3, complete: complete2, aid: 'g', twoStage: true })
+    ok('两次判：第一问说 related 就不再问族（只 1 次调用，省一半）', calls2.length === 1 && j2.calls === 1)
+    ok('两次判：related + 候选编号 → weak，共同对象来自候选', j2.row.kind === 'related' && j2.row.status === 'weak' && JSON.parse(j2.row.reason).shared === '抽屉格')
+  }
 }
 
 T.close()

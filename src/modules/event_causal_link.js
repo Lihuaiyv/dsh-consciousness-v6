@@ -221,6 +221,80 @@ export function verifyShared(shared, fragsA, fragsB, extraA = '', extraB = '') {
   return textOf(fragsA, extraA).includes(s) && textOf(fragsB, extraB).includes(s) ? { ok: true, text: s } : { ok: false, text: '' }
 }
 
+/* ---------------- 「模型指位置、代码取原话」（W4.6/P1，2026-12-09） ---------------- */
+
+/**
+ * 锚点 → 它所在的那一整句（逐字子串，取自原文）。
+ * 先按句切；锚点跨句时把去空白后的下标映回原文，取窗口，再向两侧扩到最近的句读或 max。
+ * 返回 { text, frag } 或 null（这一侧原文里没有这个锚点）。
+ */
+export function sentenceAround(frags, anchor, { max = 200 } = {}) {
+  const a = strip(anchor)
+  if (!a) return null
+  for (const f of frags || []) {
+    const raw = String(f.text || '')
+    const s = strip(raw)
+    if (!s.includes(a)) continue
+    const sents = raw.split(/(?<=[。！？!?；;\n])/).map((x) => x.trim()).filter(Boolean)
+    for (const p of sents) if (strip(p).includes(a) && p.length <= max) return { text: p, frag: f.id }
+    const map = []
+    for (let i = 0; i < raw.length; i++) if (!/[\s\u3000]/.test(raw[i])) map.push(i)
+    const i0 = s.indexOf(a)
+    let start = map[i0]
+    let end = map[Math.min(map.length - 1, i0 + a.length - 1)] + 1
+    while (start > 0 && end - start < max && !/[。！？!?；;\n]/.test(raw[start - 1])) start--
+    while (end < raw.length && end - start < max && !/[。！？!?；;\n]/.test(raw[end - 1])) end++
+    const text = String(raw.slice(start, end)).trim()
+    return text.length >= 8 ? { text: text.slice(0, max), frag: f.id } : null
+  }
+  return null
+}
+
+/** 按锚点在一侧取原话：先取指定侧，取不到再试另一侧。返回 { ok, side, frag, evidence }。 */
+export function locateAnchor(anchor, side, fragsA, fragsB, opts = {}) {
+  const first = String(side).toUpperCase() === 'A' ? [['A', fragsA], ['B', fragsB]] : [['B', fragsB], ['A', fragsA]]
+  for (const [s, list] of first) {
+    const hit = sentenceAround(list, anchor, opts)
+    if (hit) return { ok: true, side: s, frag: hit.frag, evidence: hit.text }
+  }
+  return { ok: false, side: '', frag: '', evidence: '' }
+}
+
+/**
+ * 让模型从「两边原话都真有的候选」里挑共同对象：代码先算，模型只选编号。
+ * 去空白后同一段字符在 A、B 都出现；长度 2~12；去泛词；只留最长的（不长串里的子串重复给）；最多 max 个。
+ */
+export function sharedCandidates(fragsA, fragsB, { max = 6, minLen = 2, maxLen = 12 } = {}) {
+  const txt = (frags) => (frags || []).map((f) => strip(f.text)).join('\u0001')
+  const A = txt(fragsA), B = txt(fragsB)
+  const grams = (s) => {
+    const set = new Set()
+    for (let len = minLen; len <= maxLen; len++) {
+      for (let i = 0; i + len <= s.length; i++) {
+        const g = s.slice(i, i + len)
+        if (g.includes('\u0001') || SHARED_GENERIC.has(g)) continue
+        if (!/[A-Za-z0-9\u4e00-\u9fff]/.test(g)) continue
+        set.add(g)
+      }
+    }
+    return set
+  }
+  const ga = grams(A)
+  const common = []
+  for (const g of ga) if (B.includes(g)) common.push(g)
+  if (!common.length) return []
+  const byLen = common.sort((x, y) => y.length - x.length)
+  const kept = []
+  for (const g of byLen) {
+    if (kept.some((k) => k.includes(g))) continue
+    kept.push(g)
+    if (kept.length >= max * 4) break
+  }
+  const score = (g) => (/[A-Za-z0-9]/.test(g) ? 2 : 0) + (Array.from(g).length >= 3 ? 1 : 0)
+  kept.sort((x, y) => score(y) - score(x) || y.length - x.length)
+  return kept.slice(0, max).map((text) => ({ text }))
+}
+
 /* ---------------- 范围（图自己长出来） ---------------- */
 
 export function aliveScore(ev, tMs, halfLifeDays = SCOPE.halfLifeDays) {
@@ -434,6 +508,41 @@ export const CF_SYS = `给你 A 和 B 两件事，和一个说法：「A 是 B �
 想一想：如果 A 没发生、没留下那个结果，B 还会这样发生吗？
 只输出 JSON：{"still":true|false,"why":"一句话"}。still=true 表示 B 照样会这样，A 不是原因。`
 
+/** 2026-12-09（W4.6/P1）：「模型指位置、代码取原话」版判词。关系判据同 SEAM_SYS，只是不再要它逐字抄整句。 */
+export const SEAM_SYS_POINT = `你是事件关系判断员。给你 A（较早）和 B（较晚）两件事：各自的标题、起因、结果、摘要，交界处的原话（A 的收尾、B 的开头），以及代码算好的「共同对象候选」。
+判断 B 和 A 之间最主要的一种关系：
+cause —— B 用了 A 的哪个具体东西（一个数、一个规则、一个文件、一个结论）：引用、执行、验收、追问。A 没发生 B 不会这样
+enable —— 很少用。A 明确替 B 铺好路、B 才能做；只是同一话题的下一步，用 related
+prevent —— A 让 B 没发生
+revise —— B 补充或改写了 A 的结论（加深，不是判 A 错）
+resolve —— A 末尾留着没做完的话头，B 回答或兑现了它；A 只是汇报做完了，不算
+contradict —— 对同一问题两边说法相反，都没撤
+same —— 同一件事被切成两份
+subevent —— 一件是另一件的一部分
+related —— B 仍在谈 A 正在谈的同一个具体对象（同一个文件、功能、设计问题）的另一面，但没用 A 的具体产出
+none —— B 在换话题、开新题
+注意：
+1. 「主人看了我上一句再说话」不算 cause，那是 related；cause 必须说出用了什么具体东西。
+2. 先后发生不等于因果；拿不准往 related / none 写。
+3. arrow：A_to_B = A 是因 / A 被 B 改写 / A 被 B 收口 / A 是小件；B_to_A 反之；说不清写 unknown。
+4. tier：3 = 话里明说或有硬证据；2 = A 铺路 B 顺着做；1 = 勉强够得上。
+5. anchor：**只给一个 6~20 字的锚点短语**（不是整句、不带「主人：」前缀）——证据所在的那一小段，代码会拿它回原文定位并取出整句。抄不出锚点就答 none。
+6. side：anchor 在哪一侧（A 或 B）。
+7. uses：**只给一个 3~12 字的短语**，说清 B 用了 A 的什么（文件名、数字、规则名、结论名）；不要整句。找不到就答 none。
+8. shared_n：从「共同对象候选」里选编号（从 1 开始），选不出写 0。
+例：A 末尾「我把阈值定成 0.3」；B 开头「阈值怎么又变回 0.5 了？」→ cause，tier 3，anchor=「阈值怎么又变回 0.5」，side=B，uses=「阈值定成 0.3」。
+只输出 JSON：{"relation":"","arrow":"A_to_B|B_to_A|unknown","tier":1,"anchor":"","side":"A|B","uses":"","shared_n":0,"confidence":0.8,"why":"一句话","also":[]}`
+
+/** 2026-12-09（W4.6/P3）：第一问只看「有没有关系」，不判是哪一族。 */
+export const SEAM_STAGE1_SYS = `你是事件关系判断员。只判一件事：B 是不是在接 A。
+给你 A、B 两件事的标题/摘要，和交界处原话，以及「共同对象候选」。
+related —— B 还在谈 A 谈的同一个具体对象（同一文件/功能/问题），但没有用 A 的具体产出
+causal —— B 用了 A 的某个具体东西（数、规则、文件、结论）
+same —— 同一件事被切成两份
+subevent —— 一件是另一件的一部分
+none —— B 在换话题
+只输出 JSON：{"relation":"causal|related|same|subevent|none","anchor":"","side":"A|B","shared_n":0,"why":"一句话"}`
+
 const briefOf = (label, r) => {
   const e = extraOf(r)
   return `${label}「${r.title}」\n起因：${clip(e.cause, 80)}｜结果：${clip(e.result, 80)}\n摘要：${clip(r.summary, 120)}`
@@ -479,9 +588,12 @@ export function parseTriage(raw, maxN, maxPicks = SCOPE.maxPicks) {
   return { picks, newLine: !!j.new_line }
 }
 
-export function seamText(A, B, seam, extraFacts = '') {
+export function seamText(A, B, seam, extraFacts = '', candidates = []) {
   const extra = String(extraFacts || '').trim()
-  return `${briefOf('A', A)}\nA 的收尾：\n${seam.tail || '（无）'}\n\n${briefOf('B', B)}\nB 的开头：\n${seam.head || '（无）'}${extra ? '\n\n（补充信息，只作参考）\n' + extra : ''}`
+  const cand = Array.isArray(candidates) && candidates.length
+    ? '\n\n共同对象候选（选编号，1 开始；没有就 0）：\n' + candidates.map((c, i) => `${i + 1}) ${c.text}`).join('\n')
+    : ''
+  return `${briefOf('A', A)}\nA 的收尾：\n${seam.tail || '（无）'}\n\n${briefOf('B', B)}\nB 的开头：\n${seam.head || '（无）'}${extra ? '\n\n（补充信息，只作参考）\n' + extra : ''}${cand}`
 }
 
 /** 解析接缝判。null = 不可用（失败）；{relation:'none'} = 明确答了没关系。 */
@@ -497,14 +609,33 @@ export function parseSeam(raw) {
   let tier = Number(j.tier)
   if (![1, 2, 3].includes(tier)) tier = 1
   const arrow = ['A_to_B', 'B_to_A', 'unknown'].includes(String(j.arrow)) ? String(j.arrow) : 'unknown'
+  const sharedN = Number(j.shared_n)
   return {
     relation, arrow, tier, confidence: conf,
-    evidence: String(j.evidence || '').trim(),
+    evidence: String(j.anchor || j.evidence || '').trim(),
     uses: String(j.uses || '').trim(),
     shared: String(j.shared || '').trim(),
+    sharedN: Number.isInteger(sharedN) && sharedN >= 0 ? sharedN : 0,
     side: String(j.side || '').toUpperCase() === 'B' ? 'B' : 'A',
     why: String(j.why || '').trim(),
     also: (Array.isArray(j.also) ? j.also : []).map(normKind).filter((k) => KINDS.includes(k) && k !== 'none' && k !== relation).slice(0, 2),
+  }
+}
+
+/** 解析第一问（P3）：只给粗关系 + 锚点 + 候选编号。null = 不可用。 */
+export function parseStage1(raw) {
+  const j = parseJson(raw)
+  if (!j) return null
+  const rel = String(j.relation || '').toLowerCase()
+  const relation = rel === 'causal' ? 'causal' : normKind(rel)
+  if (!['causal', 'related', 'same_as', 'subevent', 'none'].includes(relation)) return null
+  const sharedN = Number(j.shared_n)
+  return {
+    relation,
+    evidence: String(j.anchor || j.evidence || '').trim(),
+    side: String(j.side || '').toUpperCase() === 'B' ? 'B' : 'A',
+    sharedN: Number.isInteger(sharedN) && sharedN >= 0 ? sharedN : 0,
+    why: String(j.why || '').trim(),
   }
 }
 
@@ -566,7 +697,7 @@ const jsonReason = (o) => JSON.stringify({ why: '', side: '', frag: '', cf: null
  * 把一次判决变成要写的行（纯函数）。
  * verify：核验结果；cf：undefined（不适用）/ null（反事实没给出可用输出）/ {still}。
  */
-export function buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso, aid }) {
+export function buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso, aid, looseRelated = false, support = '' }) {
   // 2026-12-08（竖审 P2）：valid_from = 较晚那件（B）的 end_at——B 一定晚于 A（judgeEvent 挡了 A>=B），
   // 用 max(A.end_at,B.end_at) 在两件时间重叠时会偏。
   const base = { agent_id: aid, level: 0, judge, created_at: nowIso, updated_at: nowIso, valid_from: String(B.end_at), valid_to: null, resolution: null }
@@ -589,7 +720,9 @@ export function buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso
   const causal = CAUSAL.includes(kind)
   if (!verify || !verify.ok) {
     // 证据核不上：因果族留作 candidate（审计用、不读）；其余按没关系写 rejected，宁可少连
-    if (causal) return mk(kind, 'candidate', { ...common, reason: { ...rs, why: judged.why, verify: 'miss' } })
+    if (causal) return mk(kind, 'candidate', { ...common, reason: { ...rs, why: judged.why, verify: 'miss', support: 'none' } })
+    // 2026-12-09（W4.6/P2）：looseRelated 时，related 证据核不上只降呈现（weak + 标 support:none），不再一条都读不到
+    if (looseRelated && kind === 'related') return mk('related', 'weak', { ...common, pull: 0.1, reason: { ...rs, why: judged.why, verify: 'miss', support: 'none', note: 'evidence-miss->weak' } })
     return mk('none', 'rejected', { pull: 0, confidence: judged.confidence, reason: { why: judged.why, demotedFrom: kind, verify: 'miss' } })
   }
   if (causal) {
@@ -616,8 +749,12 @@ export function buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso
   }
   if (kind === 'related') {
     // related 的刹车 = 共同对象（两边原话里都真有）。置信度不拦：14B 对 related 常填 0（照抄了 schema 示例里的 0.0），没有信息量
-    if (shared !== undefined && !(shared && shared.ok)) return mk('none', 'rejected', { pull: 0, confidence: judged.confidence, reason: { why: judged.why, demotedFrom: 'related', shared: 'miss' } })
-    return mk('related', 'weak', { ...common, reason: { ...rs, verify: 'ok', shared: shared && shared.text ? shared.text : '' } })
+    if (shared !== undefined && !(shared && shared.ok)) {
+      // 2026-12-09（W4.6/P2）：looseRelated 时共同对象核不上不再整条 rejected，降 weak 记 shared:miss
+      if (looseRelated) return mk('related', 'weak', { ...common, pull: 0.1, reason: { ...rs, why: judged.why, verify: 'ok', shared: 'miss', support: support || 'none', note: 'shared-miss->weak' } })
+      return mk('none', 'rejected', { pull: 0, confidence: judged.confidence, reason: { why: judged.why, demotedFrom: 'related', shared: 'miss' } })
+    }
+    return mk('related', 'weak', { ...common, reason: { ...rs, verify: 'ok', support: support || 'verbatim', shared: shared && shared.text ? shared.text : '' } })
   }
   // same_as / subevent：结构关系，没明说没把握就 confirmed
   return mk(kind, unsure(judged.confidence) ? 'candidate' : 'confirmed', { ...common, reason: { ...rs, verify: 'ok' } })
@@ -701,11 +838,34 @@ export const judgeTag = (model = 'qwen2.5-14b') => `local:${model}@${RUBRIC}`
  * 因果族改由 uses（A 里被 B 用到的原话也要逐字核得上）把关。
  * 返回 { row, judged, verify, uses, cf, calls } 或 { failed:'seam', calls }。
  */
-export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = judgeTag(), nowIso = new Date().toISOString(), aid, cf: useCf = false, extraFacts = '', strictSide = false }) {
-  const rawS = await call(complete, { system: SEAM_SYS, text: seamText(A, B, seamOf(fragsA, fragsB), extraFacts), maxTokens: 400, label: 'causal:seam' })
-  let calls = 1
-  const judged = parseSeam(rawS)
-  if (!judged) return { failed: 'seam', calls }
+export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = judgeTag(), nowIso = new Date().toISOString(), aid, cf: useCf = false, extraFacts = '', strictSide = false, pointThenTake = false, looseRelated = false, twoStage = false }) {
+  const seam = seamOf(fragsA, fragsB)
+  // 2026-12-09（W4.6/P1）：共同对象不再是让模型凭空写，而是代码先算「两边原话都真有的候选」，模型只选编号
+  const cands = (pointThenTake || twoStage) ? sharedCandidates(fragsA, fragsB) : []
+  let calls = 0
+  let judged = null
+  let fromStage1 = false
+  if (twoStage) {
+    // 2026-12-09（W4.6/P3）：第一问只问「有没有关系」；说有关系再问是哪一族（多花一次调用，只花在那 18% 上）
+    const raw1 = await call(complete, { system: SEAM_STAGE1_SYS, text: seamText(A, B, seam, '', cands), maxTokens: 200, label: 'causal:stage1' })
+    calls++
+    const s1 = parseStage1(raw1)
+    if (!s1) return { failed: 'seam', calls }
+    if (s1.relation !== 'causal') {
+      judged = s1.relation === 'none'
+        ? { relation: 'none', why: s1.why }
+        : { relation: s1.relation, arrow: 'unknown', tier: 1, confidence: 0.5, evidence: s1.evidence, uses: '', shared: '', sharedN: s1.sharedN, side: s1.side, why: s1.why, also: [] }
+      fromStage1 = true
+    }
+  }
+  if (!judged) {
+    const rawS = await call(complete, { system: pointThenTake ? SEAM_SYS_POINT : SEAM_SYS, text: seamText(A, B, seam, extraFacts, cands), maxTokens: 400, label: 'causal:seam' })
+    calls++
+    judged = parseSeam(rawS)
+    if (!judged) return { failed: 'seam', calls }
+  }
+  // 编号 → 文本（候选一定是两边都真有的具体词，泛词根本没进来）
+  if (judged.relation !== 'none' && !judged.shared && judged.sharedN > 0 && cands[judged.sharedN - 1]) judged.shared = cands[judged.sharedN - 1].text
   // 2026-12-08：核验放宽——标题 + 摘要也算「有这句话」，不只在原话碎片里找
   const extraA = [A.title, A.summary].filter(Boolean).join('\n').slice(0, 1200)
   const extraB = [B.title, B.summary].filter(Boolean).join('\n').slice(0, 1200)
@@ -713,29 +873,45 @@ export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = ju
   let uses
   let shared
   let cf
+  let support = ''
   if (judged.relation !== 'none') {
     const isCausal = CAUSAL.includes(judged.relation)
-    // 2026-12-08（审查 P2-4）：因果族的证据和 uses 只认原话（标题/摘要不是「B 用了 A 的东西」）；
-    // 放宽只给 related 的共同对象，与 r8 的注释一致。
     // 2026-12-09（W4.6/D）：strictSide 现在是**真强制**——因果族证据只在 B 的碎片里找，不回头查 A；
     // 以前传 side:'B' 只是换搜索顺序（E10 那次等于没测）。
-    verify = strictSide && isCausal
-      ? verifyStrictSide(judged.evidence, fragsB)
-      : verifyEvidence(judged.evidence, fragsA, fragsB, { side: judged.side, extraA: isCausal ? '' : extraA, extraB: isCausal ? '' : extraB })
+    if (pointThenTake || fromStage1) {
+      // P1/P3：模型给锚点、代码取整句（入库的 evidence 一定逐字）。第一问的锚点也是短锚点，同样走这里。
+      const loc = locateAnchor(judged.evidence, judged.side, fragsA, fragsB)
+      verify = loc.ok ? { ok: true, side: loc.side, frag: loc.frag, evidence: loc.evidence } : { ok: false, side: '', frag: '', evidence: '' }
+      if (loc.ok) judged.evidence = loc.evidence
+    } else {
+      verify = strictSide && isCausal
+        ? verifyStrictSide(judged.evidence, fragsB)
+        : verifyEvidence(judged.evidence, fragsA, fragsB, { side: judged.side, extraA: isCausal ? '' : extraA, extraB: isCausal ? '' : extraB })
+    }
     if (judged.relation === 'related' || isCausal) shared = verifyShared(judged.shared, fragsA, fragsB, isCausal ? '' : extraA, isCausal ? '' : extraB)
     if (isCausal) {
-      uses = verifyEvidence(judged.uses, fragsA, [], { extraA: '' })
+      if (pointThenTake) {
+        // P1：uses 只给「用了 A 的什么」短语，代码去 A 里找含它的句子
+        const lu = locateAnchor(judged.uses, 'A', fragsA, [])
+        uses = lu.ok ? { ok: true, side: 'A', frag: lu.frag, evidence: lu.evidence } : { ok: false, side: '', frag: '', evidence: '' }
+        if (lu.ok) judged.uses = lu.evidence
+      } else {
+        uses = verifyEvidence(judged.uses, fragsA, [], { extraA: '' })
+      }
+      // P2：支撑级别——证据与 uses 是否都在原话里核上
+      support = (verify.ok && uses.ok) ? 'verbatim' : ((verify.ok || uses.ok) ? 'partial' : 'none')
       if (useCf && verify.ok && uses.ok) {
         // 2026-12-09（主人指正）：以前只给标题摘要，模型没有可判的上下文；这里给接缝原文（A 收尾 + B 开头）。
-        const seam = seamOf(fragsA, fragsB)
         const rawC = await call(complete, { system: CF_SYS, text: `A：${clip(A.title, 40)}｜${clip(A.summary, 100)}\nA 的收尾：\n${seam.tail || '（无）'}\n\nB：${clip(B.title, 40)}｜${clip(B.summary, 100)}\nB 的开头：\n${seam.head || '（无）'}`, maxTokens: 120, label: 'causal:cf' })
         calls++
         cf = parseCf(rawC)
       }
+    } else {
+      support = verify.ok ? (shared && shared.ok ? 'verbatim' : 'none') : 'none'
     }
   }
-  const row = buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso, aid })
-  return { row, judged, verify, uses, shared, cf, calls }
+  const row = buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso, aid, looseRelated, support })
+  return { row, judged, verify, uses, shared, cf, calls, support }
 }
 
 /**
