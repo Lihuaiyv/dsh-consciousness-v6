@@ -639,6 +639,11 @@
       "file": "test/causal-f-multihop.test.mjs",
       "timeoutMs": 60000,
       "expect": 6
+    },
+    {
+      "file": "test/affair-link.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 6
     }
   ]
 }
