@@ -590,8 +590,8 @@ export function buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso
     }
     if (cf === null) return mk(kind, 'candidate', { ...common, reason: { ...rs, ...usesFrag, cf: null, verify: 'ok', note: 'cf-unavailable' } })
     if (cf && cf.still) {
-      // 反事实（可选，默认不开）：没有 A，B 照样会这样 → 不是因，降成 related（弱边），原关系记进 also
-      return mk('related', 'weak', { ...common, arrow: 'unknown', reason: { ...rs, ...usesFrag, cf: 'still', also: [kind, ...(judged.also || [])].slice(0, 3), verify: 'ok' } })
+      // 2026-12-09（主人指正）：反事实不当硬砍——14B 答「还会」也不一定对；保留 kind，只降置信/tier，理由记 cf。
+      return mk(kind, unsure(judged.confidence) ? 'candidate' : 'confirmed', { ...common, tier: Math.max(1, (judged.tier || 1) - 1), confidence: Math.max(0.1, (Number(judged.confidence) || 0.5) * 0.7), reason: { ...rs, ...usesFrag, cf: 'still', verify: 'ok', note: 'cf-still->keep-kind' } })
     }
     return mk(kind, unsure(judged.confidence) ? 'candidate' : 'confirmed', { ...common, reason: { ...rs, ...usesFrag, cf: cf ? 'gone' : null, verify: 'ok' } })
   }
@@ -703,7 +703,9 @@ export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = ju
     if (isCausal) {
       uses = verifyEvidence(judged.uses, fragsA, [], { extraA: '' })
       if (useCf && verify.ok && uses.ok) {
-        const rawC = await call(complete, { system: CF_SYS, text: `A：${clip(A.title, 40)}｜${clip(A.summary, 100)}\nB：${clip(B.title, 40)}｜${clip(B.summary, 100)}`, maxTokens: 120, label: 'causal:cf' })
+        // 2026-12-09（主人指正）：以前只给标题摘要，模型没有可判的上下文；这里给接缝原文（A 收尾 + B 开头）。
+        const seam = seamOf(fragsA, fragsB)
+        const rawC = await call(complete, { system: CF_SYS, text: `A：${clip(A.title, 40)}｜${clip(A.summary, 100)}\nA 的收尾：\n${seam.tail || '（无）'}\n\nB：${clip(B.title, 40)}｜${clip(B.summary, 100)}\nB 的开头：\n${seam.head || '（无）'}`, maxTokens: 120, label: 'causal:cf' })
         calls++
         cf = parseCf(rawC)
       }

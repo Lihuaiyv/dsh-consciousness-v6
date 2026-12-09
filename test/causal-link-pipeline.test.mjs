@@ -97,7 +97,7 @@ const OPT_CF = { ...OPT, cf: true } // 反事实默认关（金标实测鉴别�
   const f = fake({ triage: T1, seam: SEAM_CAUSE, cf: '{"still":true,"why":"没有 A 也会这样"}' })
   await judgeEvent(T.db, AID, B, { ...OPT_CF, complete: f.complete })
   const x = edges(T.db)[0]; const rs = JSON.parse(x.reason)
-  ok('反事实 still=true：降成 related / weak / pull 0.2 / both，原关系进 also', x.kind === 'related' && x.status === 'weak' && x.pull === 0.2 && x.direction === 'both' && rs.cf === 'still' && rs.also.includes('cause'), { x, rs })
+  ok('反事实 still=true：保留 kind、只降置信（不当硬砍）', x.kind === 'cause' && x.status === 'confirmed' && Math.abs(x.confidence - 0.595) < 0.001 && rs.cf === 'still' && rs.note === 'cf-still->keep-kind', { x, rs })
   T.close()
 }
 {
