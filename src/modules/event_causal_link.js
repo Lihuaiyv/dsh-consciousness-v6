@@ -596,6 +596,38 @@ export function seamText(A, B, seam, extraFacts = '', candidates = []) {
   return `${briefOf('A', A)}\nA 的收尾：\n${seam.tail || '（无）'}\n\n${briefOf('B', B)}\nB 的开头：\n${seam.head || '（无）'}${extra ? '\n\n（补充信息，只作参考）\n' + extra : ''}${cand}`
 }
 
+/** 2026-12-09（W4.6/P1b）：A 的候选句——让模型只选编号，代码取原句。偏重 A 的尾部（B 最可能用到的）。 */
+export function sentenceCandidates(fragsA, { limit = 6, minLen = 8, maxLen = 120 } = {}) {
+  const out = []
+  const seen = new Set()
+  for (const f of fragsA || []) {
+    const raw = String(f.text || '')
+    for (const p of raw.split(/(?<=[。！？!?；;\n])/)) {
+      const t = p.trim()
+      if (t.length < minLen || t.length > maxLen) continue
+      const k = strip(t)
+      if (seen.has(k)) continue
+      seen.add(k)
+      out.push({ text: t, frag: f.id })
+    }
+  }
+  // A 的尾部优先（B 在它后面接话，用到的多是末尾那几句）
+  return out.slice(-limit)
+}
+
+/** 解析「选了哪一句」：{"n":编号}，0 = 没有。 */
+export function parsePick(raw, maxN) {
+  const j = parseJson(raw)
+  if (!j) return null
+  const n = Number(j.n)
+  if (!Number.isInteger(n) || n < 0 || n > maxN) return null
+  return { n }
+}
+
+export const USE_PICK_SYS = `给你 A 这个事件末尾的几句原话（带编号），和 B 的事。B 是不是用了其中一句里的东西？
+只选 B 真正用到（引用、执行、验收、追问）的那一句的编号；找不到就输出 0。
+只输出 JSON：{"n":编号}`
+
 /** 解析接缝判。null = 不可用（失败）；{relation:'none'} = 明确答了没关系。 */
 export function parseSeam(raw) {
   const j = parseJson(raw)
@@ -838,7 +870,7 @@ export const judgeTag = (model = 'qwen2.5-14b') => `local:${model}@${RUBRIC}`
  * 因果族改由 uses（A 里被 B 用到的原话也要逐字核得上）把关。
  * 返回 { row, judged, verify, uses, cf, calls } 或 { failed:'seam', calls }。
  */
-export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = judgeTag(), nowIso = new Date().toISOString(), aid, cf: useCf = false, extraFacts = '', strictSide = false, pointThenTake = false, looseRelated = false, twoStage = false }) {
+export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = judgeTag(), nowIso = new Date().toISOString(), aid, cf: useCf = false, extraFacts = '', strictSide = false, pointThenTake = false, looseRelated = false, twoStage = false, usesPick = false }) {
   const seam = seamOf(fragsA, fragsB)
   // 2026-12-09（W4.6/P1）：共同对象不再是让模型凭空写，而是代码先算「两边原话都真有的候选」，模型只选编号
   const cands = (pointThenTake || twoStage) ? sharedCandidates(fragsA, fragsB) : []
@@ -890,13 +922,32 @@ export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = ju
     }
     if (judged.relation === 'related' || isCausal) shared = verifyShared(judged.shared, fragsA, fragsB, isCausal ? '' : extraA, isCausal ? '' : extraB)
     if (isCausal) {
-      if (pointThenTake) {
-        // P1：uses 只给「用了 A 的什么」短语，代码去 A 里找含它的句子
-        const lu = locateAnchor(judged.uses, 'A', fragsA, [])
-        uses = lu.ok ? { ok: true, side: 'A', frag: lu.frag, evidence: lu.evidence } : { ok: false, side: '', frag: '', evidence: '' }
-        if (lu.ok) judged.uses = lu.evidence
-      } else {
-        uses = verifyEvidence(judged.uses, fragsA, [], { extraA: '' })
+      // 2026-12-09（W4.6 实测）：因果的 uses 仍要求「整句逐字命中 A」——这是精度的主闸。
+      // 放松成「指一个短语、代码扩句」实测让假因果从 3 条涨到 9 条、真命中不变（E11），所以不做。
+      uses = verifyEvidence(judged.uses, fragsA, [], { extraA: '' })
+      if (usesPick && verify.ok && !uses.ok) {
+        // 抄不出整句没关系：把 A 末尾的候选句摆出来，只让它选编号（和 shared 同一个做法），代码取原句。
+        const sents = sentenceCandidates(fragsA)
+        if (sents.length) {
+          const rawP = await call(complete, {
+            system: USE_PICK_SYS,
+            text: `A 的候选句：\n${sents.map((s, i) => `${i + 1}) ${s.text}`).join('\n')}\n\nB（较晚）：「${clip(B.title, 40)}」${clip(B.summary, 60) ? '｜' + clip(B.summary, 60) : ''}\nB 的开头：\n${seam.head || '（无）'}`,
+            maxTokens: 60,
+            label: 'causal:uses-pick',
+          })
+          calls++
+          const pick = parsePick(rawP, sents.length)
+          if (pick && pick.n > 0) {
+            const s = sents[pick.n - 1]
+            // 精度护栏（2026-12-09 实测加的）：选中的那句必须和 B 的原话有真共同的具体词，
+            // 否则模型只是「随便挑一句」——那会把假因果放进来（E14 prec 12/18 就是这么掉的）。
+            const ov = sharedCandidates([{ id: s.frag, text: s.text }], fragsB)
+            if (ov.length) {
+              uses = { ok: true, side: 'A', frag: s.frag, evidence: s.text }
+              judged.uses = s.text
+            }
+          }
+        }
       }
       // P2：支撑级别——证据与 uses 是否都在原话里核上
       support = (verify.ok && uses.ok) ? 'verbatim' : ((verify.ok || uses.ok) ? 'partial' : 'none')

@@ -7,6 +7,7 @@ import {
   CAUSAL, KINDS, TIER_PULL, SCOPE, normKind, pullOf, parseJson, orient, verifyEvidence, verifyStrictSide, seamOf, aliveScore, cliffCut,
   buildScope, diffuse, verifyShared, longestRun, loadEvent, parseTriage, parseSeam, parseCf, triageText,
   sentenceAround, locateAnchor, sharedCandidates, parseStage1, seamText, buildRow, judgePairLink,
+  sentenceCandidates, parsePick,
 } from '../src/modules/event_causal_link.js'
 import { makeDb, addEvent, addEdge, checker, AID } from './lib-causal-fixture.mjs'
 
@@ -299,16 +300,47 @@ mk('B2', { day: '2026-11-20', start: '10:00', end: '10:10', session: 'sz', cues:
     const complete = async (a) => {
       calls.push(a.label)
       if (a.label === 'causal:stage1') return '{"relation":"causal","anchor":"抽屉格","side":"B","shared_n":1}'
-      return '{"relation":"cause","arrow":"A_to_B","tier":2,"anchor":"抽屉格","side":"B","uses":"抽屉格的词","shared_n":1}'
+      return '{"relation":"cause","arrow":"A_to_B","tier":2,"anchor":"抽屉格","side":"B","uses":"我把抽屉格的词改好了，去吃饭。","shared_n":1}'
     }
     const j = await judgePairLink({ A: A3, B: B3, fragsA: fa3, fragsB: fb3, complete, aid: 'g', twoStage: true, pointThenTake: true })
     ok('两次判：先问关系、再问族（正是 2 次调用）', calls.length === 2 && calls[0] === 'causal:stage1' && calls[1] === 'causal:seam')
-    ok('两次判：锚点取原话 + uses 短语取原话 → cause confirmed，evidence 是整句', j.row.status === 'confirmed' && j.row.kind === 'cause' && j.row.evidence.includes('抽屉格'))
+    ok('两次判：锚点取原话 + uses 整句命中 → cause confirmed，evidence 是整句', j.row.status === 'confirmed' && j.row.kind === 'cause' && j.row.evidence.includes('抽屉格'))
     const calls2 = []
     const complete2 = async (a) => { calls2.push(a.label); return '{"relation":"related","anchor":"抽屉格","side":"B","shared_n":1}' }
     const j2 = await judgePairLink({ A: A3, B: B3, fragsA: fa3, fragsB: fb3, complete: complete2, aid: 'g', twoStage: true })
     ok('两次判：第一问说 related 就不再问族（只 1 次调用，省一半）', calls2.length === 1 && j2.calls === 1)
     ok('两次判：related + 候选编号 → weak，共同对象来自候选', j2.row.kind === 'related' && j2.row.status === 'weak' && JSON.parse(j2.row.reason).shared === '抽屉格')
+  }
+  // ---- P1b：uses 抄不出时「摆候选句、只选编号」（W4.6） ----
+  {
+    const A4 = { id: 'a9', title: 'A', summary: 's1', start_at: '2026-12-01T09:00:00Z', end_at: '2026-12-01T10:00:00Z' }
+    const B4 = { id: 'b9', title: 'B', summary: 's2', start_at: '2026-12-01T10:30:00Z', end_at: '2026-12-01T11:00:00Z' }
+    const fa4 = [{ id: 'fa1', text: '第一句是别的事。我把抽屉格的词改好了，去吃饭。' }]
+    const fb4 = [{ id: 'fb1', text: '抽屉格怎么还有空的？' }]
+    const cands = sentenceCandidates(fa4)
+    ok('候选句：按句切、带碎片 id、A 尾部优先', cands.length === 2 && cands[1].frag === 'fa1' && cands[1].text.includes('抽屉格的词'))
+    ok('候选句：太短的句子不进候选', sentenceCandidates([{ id: 'z', text: '好。' }]).length === 0)
+    ok('parsePick：编号合法才收，0 表示没有', (() => { const a = parsePick('{"n":2}', 3); const b = parsePick('{"n":0}', 3); return a && a.n === 2 && b && b.n === 0 && parsePick('{"n":9}', 3) === null && parsePick('x', 3) === null })())
+
+    const calls = []
+    const complete = async (a) => {
+      calls.push(a.label)
+      if (a.label === 'causal:uses-pick') return '{"n":2}'
+      return '{"relation":"cause","arrow":"A_to_B","tier":2,"anchor":"抽屉格","side":"B","uses":"一句话都不在原文里呀","shared_n":1}'
+    }
+    const j = await judgePairLink({ A: A4, B: B4, fragsA: fa4, fragsB: fb4, complete, aid: 'g', pointThenTake: true, usesPick: true })
+    ok('uses 补选：抄不出整句时多问一次，选中的候选句原样当 uses', calls.includes('causal:uses-pick') && j.uses.ok && j.uses.evidence.includes('我把抽屉格的词改好了') && j.row.status === 'confirmed')
+
+    const calls0 = []
+    const complete0 = async (a) => { calls0.push(a.label); if (a.label === 'causal:uses-pick') return '{"n":0}'; return '{"relation":"cause","arrow":"A_to_B","tier":2,"anchor":"抽屉格","side":"B","uses":"一句话都不在原文里呀","shared_n":1}' }
+    const j0 = await judgePairLink({ A: A4, B: B4, fragsA: fa4, fragsB: fb4, complete: complete0, aid: 'g', pointThenTake: true, usesPick: true })
+    ok('uses 补选：答 0 → uses 没核上，按既有规则降 related weak（不硬连成因果）', calls0.includes('causal:uses-pick') && j0.row.status === 'weak' && j0.row.kind === 'related')
+
+    // 精度护栏：选中的那句必须和 B 有真共同的具体词，否则不算（防「随便挑一句」）
+    const fb5 = [{ id: 'fb2', text: '完全不相干的一句话呢？' }]
+    const complete5 = async (a) => { if (a.label === 'causal:uses-pick') return '{"n":2}'; return '{"relation":"cause","arrow":"A_to_B","tier":2,"anchor":"完全不相干","side":"B","uses":"一句话都不在原文里呀","shared_n":0}' }
+    const j5 = await judgePairLink({ A: A4, B: B4, fragsA: fa4, fragsB: fb5, complete: complete5, aid: 'g', pointThenTake: true, usesPick: true })
+    ok('uses 补选·护栏：挑的那句和 B 没有共同具体词 → 不算（不确认因果）', !j5.uses.ok && j5.row.status !== 'confirmed')
   }
 }
 

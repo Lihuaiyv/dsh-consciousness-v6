@@ -438,7 +438,7 @@
     {
       "file": "test/causal-link-core.test.mjs",
       "timeoutMs": 90000,
-      "expect": 103
+      "expect": 109
     },
     {
       "file": "test/causal-link-pipeline.test.mjs",
@@ -637,5 +637,3 @@
     }
   ]
 }
-
-
