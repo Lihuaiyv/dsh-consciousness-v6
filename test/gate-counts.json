@@ -634,6 +634,11 @@
       "file": "test/w4-causal-fixes.test.mjs",
       "timeoutMs": 60000,
       "expect": 8
+    },
+    {
+      "file": "test/causal-f-multihop.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 6
     }
   ]
 }
