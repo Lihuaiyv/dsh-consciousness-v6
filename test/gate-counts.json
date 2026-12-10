@@ -664,6 +664,16 @@
       "file": "test/d4-resolve.test.mjs",
       "timeoutMs": 60000,
       "expect": 6
+    },
+    {
+      "file": "test/feel-delta.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 3
+    },
+    {
+      "file": "test/cf-null.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 3
     }
   ]
 }

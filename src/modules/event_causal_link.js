@@ -12,6 +12,7 @@
  *   - 本地模型只走 local_llm → local_gateway 那条队列，标签 causal: 前缀（夜间整理块）。
  */
 import crypto from 'node:crypto'
+import { feelDeltaOf } from './event_digest.js'
 
 /**
  * 判词版本。r1 = 初稿；r2 = 金标 60 对上跑真 14B 后第一轮改（evidence 只抄一句、enable 收紧、加例子）；
@@ -881,7 +882,8 @@ export function buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso
       if (shared && shared.ok) return mk('related', 'weak', { ...common, arrow: 'unknown', reason: { ...rs, verify: 'ok', shared: shared.text, note: 'uncertain->related', also: [kind] } })
       return mk(kind, 'candidate', { ...common, reason: { ...rs, verify: 'ok', note: 'uncertain' } })
     }
-    if (cf === null) return mk(kind, 'candidate', { ...common, reason: { ...rs, ...usesFrag, cf: null, verify: 'ok', note: 'cf-unavailable' } })
+    // 2026-12-10（I8）：cf=null 表示「没跑反事实」，不是「反事实说会照样发生」——不再降级，只记一笔
+    if (cf === null) return mk(kind, unsure(judged.confidence) ? 'candidate' : 'confirmed', { ...common, reason: { ...rs, ...usesFrag, cf: 'unavailable', verify: 'ok', note: 'cf-unavailable-keep' } })
     if (cf && cf.still) {
       // 2026-12-09（主人指正）：反事实不当硬砍——14B 答「还会」也不一定对；保留 kind，只降置信/tier，理由记 cf。
       return mk(kind, unsure(judged.confidence) ? 'candidate' : 'confirmed', { ...common, tier: Math.max(1, (judged.tier || 1) - 1), confidence: Math.max(0.1, (Number(judged.confidence) || 0.5) * 0.7), reason: { ...rs, ...usesFrag, cf: 'still', verify: 'ok', note: 'cf-still->keep-kind' } })
@@ -1158,6 +1160,15 @@ export async function judgeEvent(db, aid, B, { complete, judge = judgeTag(), par
     const pj = await judgePairLink({ A, B, fragsA, fragsB, complete, judge, nowIso, aid, cf, revise, vote, resolveAsRelated: resolveAsRelatedFlag(db) })
     out.calls += pj.calls
     if (pj.failed) return fail(pj.failed)
+    // I6（2026-12-10）：情绪后置核验——只写理由字段，不改 status（判词不吃情绪）
+    try {
+      const fd = feelDeltaOf(db, aid, A.id, B.id)
+      if (fd && pj.row) {
+        const o = JSON.parse(pj.row.reason || '{}')
+        o.feelDelta = fd.delta
+        pj.row.reason = JSON.stringify(o)
+      }
+    } catch { /* 记不上不影响写边 */ }
     if (shadow) {
       // 2026-12-09（v2/shadow）：只记账不写边——不开 done，下一轮还会重判（影子期就是要连续看）
       if (!out.shadow) { out.shadow = []; }

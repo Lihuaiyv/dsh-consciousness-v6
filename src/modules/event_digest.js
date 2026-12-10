@@ -111,3 +111,23 @@ export function digestText(d, { maxSteps = 4 } = {}) {
   if (d.open) parts.push(`未决：${d.open}`)
   return parts.join('；')
 }
+
+
+/**
+ * 情绪后置核验（I6，2026-12-10）：B 的情绪 total − A 的。
+ * 只读；两边有一边没贴 feel 就返回 null。不改变任何判定。
+ */
+export function feelDeltaOf(db, aid, aId, bId) {
+  const tot = (id) => {
+    try {
+      const r = db.prepare('SELECT total FROM affect_feel WHERE id=(SELECT feel_id FROM events_v2 WHERE agent_id=? AND id=?)').get(aid, id)
+      if (!r || r.total == null) return null
+      const n = Number(r.total)
+      return Number.isFinite(n) ? n : null
+    } catch { return null }
+  }
+  const a = tot(aId)
+  const b = tot(bId)
+  if (a == null || b == null) return null
+  return { a, b, delta: +(b - a).toFixed(3) }
+}

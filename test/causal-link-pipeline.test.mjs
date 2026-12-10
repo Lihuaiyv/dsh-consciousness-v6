@@ -105,7 +105,7 @@ const OPT_CF = { ...OPT, cf: true } // 反事实默认关（金标实测鉴别�
   const f = fake({ triage: T1, seam: SEAM_CAUSE, cf: '看不懂' })
   await judgeEvent(T.db, AID, B, { ...OPT_CF, complete: f.complete })
   const x = edges(T.db)[0]
-  ok('反事实没给出可用输出：留 candidate（不读），不是 confirmed，也不丢', x && x.status === 'candidate' && JSON.parse(x.reason).note === 'cf-unavailable', x)
+  ok('反事实没给出可用输出：保留 confirmed（cf 只记 unavailable，不当否决），也不丢', x && x.status === 'confirmed' && JSON.parse(x.reason).note === 'cf-unavailable-keep' && JSON.parse(x.reason).cf === 'unavailable', x)
   T.close()
 }
 {
