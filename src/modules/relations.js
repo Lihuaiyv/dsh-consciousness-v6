@@ -1436,6 +1436,7 @@ function recordViolation(db, aid, pid, ceiling, at) {
 export function bumpRelation(db, aid, {
   personId = null, v = 0, kind = 'chat', label = 'calm',
   source = 'chat', reason = '', at = Date.now(),
+  turnId = null, sessionId = null,
 } = {}) {
   agent(db, aid)
   let p = personId ? getPerson(db, aid, personId) : whoIsSpeaking(db, aid)
@@ -1493,6 +1494,9 @@ export function bumpRelation(db, aid, {
     speaker_id: p.id,
     text: String(reason || '').slice(0, 200),
     at: atIso,
+    // W6：写入点手里有轮次就带下去（旧行补不了，新行从今往后带）
+    turn_id: turnId ? String(turnId) : null,
+    session_id: sessionId ? String(sessionId) : null,
     // 同一毫秒 + 同一效价才算同一笔；指纹只挡真正的重放
     fingerprint: 'bump:' + p.id + ':' + at + ':' + fpOf([vv, w, kind]),
     mutations: [{

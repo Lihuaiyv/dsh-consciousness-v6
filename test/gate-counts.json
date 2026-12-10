@@ -699,6 +699,11 @@
       "file": "test/name-stop.test.mjs",
       "timeoutMs": 60000,
       "expect": 7
+    },
+    {
+      "file": "test/rel-turn.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
     }
   ]
 }
