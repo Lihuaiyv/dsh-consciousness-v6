@@ -663,7 +663,7 @@
     {
       "file": "test/d4-resolve.test.mjs",
       "timeoutMs": 60000,
-      "expect": 4
+      "expect": 6
     }
   ]
 }

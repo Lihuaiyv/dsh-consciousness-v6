@@ -762,6 +762,14 @@ const fkey = (kind, rubric, id) => `event.causal.link.${rubric}.${kind}.${id}`
 const flagGet = (db, k) => { const r = db.prepare('SELECT value FROM flags WHERE key=?').get(k); return r ? r.value : null }
 const flagSet = (db, k, v) => db.prepare('INSERT INTO flags(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, String(v))
 
+/** D4：resolve 降族开关（event.causal.resolve.mode === 'related'）。默认关。 */
+export function resolveAsRelatedFlag(db) {
+  try {
+    const r = db.prepare("SELECT value FROM flags WHERE key='event.causal.resolve.mode'").get()
+    return String((r && r.value) || '') === 'related'
+  } catch { return false }
+}
+
 export const isDone = (db, id, rubric = RUBRIC) => flagGet(db, fkey('done', rubric, id)) != null
 /** 清掉「影子期记下的 done」（payload.shadow=true），翻正式前跑一次——影子判的不能算判过。 */
 export function clearShadowDone(db, rubric = RUBRIC) {
@@ -1147,7 +1155,7 @@ export async function judgeEvent(db, aid, B, { complete, judge = judgeTag(), par
     const existing = pairRows(db, aid, A.id, B.id)
     if (existing.some((r) => String(r.judge || '').endsWith('@' + RUBRIC))) continue
     const fragsA = fragmentsOf(db, aid, A.id)
-    const pj = await judgePairLink({ A, B, fragsA, fragsB, complete, judge, nowIso, aid, cf, revise, vote })
+    const pj = await judgePairLink({ A, B, fragsA, fragsB, complete, judge, nowIso, aid, cf, revise, vote, resolveAsRelated: resolveAsRelatedFlag(db) })
     out.calls += pj.calls
     if (pj.failed) return fail(pj.failed)
     if (shadow) {
