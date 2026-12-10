@@ -1006,22 +1006,17 @@ export function formatWhyLine(db, aid, eventId, { budget = 200, maxCauses = 5 } 
   const id = String(eventId)
   let rows = []
   try {
-    // 2026-12-10（W5 尾巴）：源改成 events_v2（hot_events 已冻结）；老库没有 events_v2 时回退 hot_events
-    let rows2 = []
-    try {
-      rows2 = db.prepare(`SELECT e.from_id, e.pull, e.kind, v.title
-        FROM event_edges e JOIN events_v2 v ON v.id = e.from_id
-        WHERE e.agent_id=? AND e.to_id=? AND e.valid_to IS NULL
-          AND e.status IN ('confirmed','candidate')
-          AND e.kind IN ('cause','enable','prevent','revise','resolve','contradict')`).all(aid, id)
-    } catch {
-      rows2 = db.prepare(`SELECT e.from_id, e.pull, e.kind, h.title
-        FROM event_edges e JOIN hot_events h ON h.id = e.from_id
-        WHERE e.agent_id=? AND e.to_id=? AND e.valid_to IS NULL
-          AND e.status IN ('confirmed','candidate')
-          AND e.kind IN ('cause','enable','prevent','revise','resolve','contradict')`).all(aid, id)
+    // 2026-12-10（W5 尾巴）：源改成 events_v2（hot_events 已冻结）；
+    // events_v2 里查不到（老库/旧夹具）就回退 hot_events，两边都认。
+    const sqlFor = (tbl) => db.prepare(`SELECT e.from_id, e.pull, e.kind, ${tbl}.title
+      FROM event_edges e JOIN ${tbl} ON ${tbl}.id = e.from_id
+      WHERE e.agent_id=? AND e.to_id=? AND e.valid_to IS NULL
+        AND e.status IN ('confirmed','candidate')
+        AND e.kind IN ('cause','enable','prevent','revise','resolve','contradict')`).all(aid, id)
+    try { rows = sqlFor('events_v2') } catch { rows = [] }
+    if (!rows.length) {
+      try { rows = sqlFor('hot_events') } catch { rows = [] }
     }
-    rows = rows2
   } catch { return { text: '', chars: 0, causes: [] } }
   const causes = [...rows].sort((a, b) => Math.abs(b.pull) - Math.abs(a.pull)).slice(0, maxCauses)
   if (!causes.length) return { text: '', chars: 0, causes: [] }

@@ -205,8 +205,10 @@ export function eventLineForTurn(db, aid, text, { channel = 'chat' } = {}) {
     let causalLine = ''
     try {
       if (String(getFlag(db, 'event.causal.inject') || 'off') === 'on') {
-        // 2026-12-10（W5 尾巴）：统一口预算写死 200——旧回调和新口一致，不再读参数分叉
-        const r = readLineV2(db, aid, String(text || ''), { budget: 200 })
+        // 2026-12-10（W5 尾巴）：统一口预算改成「软的」——默认 200，允许调到 120~400，超出按边界收
+        const want = Number(getParam(db, aid, 'event.causal.budget'))
+        const soft = Number.isFinite(want) && want > 0 ? Math.min(400, Math.max(120, Math.round(want))) : 200
+        const r = readLineV2(db, aid, String(text || ''), { budget: soft })
         if (r && r.text) { causalLine = r.text; recordInject(db, aid, r, { channel }) }
       }
     } catch { /* 线读不出来不影响事件行 */ }
