@@ -11,6 +11,7 @@
  *   - 越久没想起的，越容易被勾起（时间衰减）
  */
 import { now } from '../db.js'
+import { forgottenTurnIds } from './visibility.js'
 
 const NEG = new Set(['irritated', 'sad', 'angry', 'anxious', 'fear', 'disgust', 'frustrated', 'lonely', 'tired', 'upset'])
 const POS = new Set(['joy', 'calm', 'happy', 'grateful', 'relieved', 'excited', 'content', 'proud'])
@@ -121,12 +122,16 @@ export function recallEvents(db, aid, text, { limit = 3, minScore = MIN_SCORE, n
 
   let rows = []
   try {
-    rows = db.prepare(`SELECT h.id, h.title, h.story, h.cues, h.want, h.ceiling, h.state,
+    rows = db.prepare(`SELECT h.id, h.title, h.story, h.cues, h.want, h.ceiling, h.state, h.source_cold_ids AS cold_ids,
       (SELECT c.end_at FROM cold_events c WHERE c.id = json_extract(h.source_cold_ids,'$[0]')) AS event_end,
       (SELECT c.status FROM cold_events c WHERE c.id = json_extract(h.source_cold_ids,'$[0]')) AS status,
       (SELECT c.weight FROM cold_events c WHERE c.id = json_extract(h.source_cold_ids,'$[0]')) AS weight
       FROM hot_events h WHERE h.agent_id=? AND h.active=1 AND h.state='待联想'`).all(aid)
   } catch { return { ok: false, reason: 'no-event-tables', text: q, mood, items: [] } }
+
+  // 2026-12-10（D137）：事件联想是「露面」路径，必须过忘口——冷事挂了被收起来的轮，就别再拿出来。
+  let fg = new Set()
+  try { fg = forgottenTurnIds(db, aid) } catch { fg = new Set() }
 
   // 抓手稀有度（IDF 思路）：先数每个抓手被多少件事用了。
   // 「继续 / 代码 / 微信 / 感觉」这种泛词 df 高 → 权重 0，不单独触发；
@@ -180,6 +185,21 @@ export function recallEvents(db, aid, text, { limit = 3, minScore = MIN_SCORE, n
     const raw = ws.score * 0.65 + w * 0.15 + Number(r.want || 0) * 0.2
     const score = raw * decay * moodMul
     if (score < minScore) continue
+
+    // 忘口：这件冷事挂的轮里有被收起来的，就不露面（D137）
+    if (fg.size) {
+      try {
+        let coldIds = []
+        try { coldIds = JSON.parse(r.cold_ids || '[]') } catch { coldIds = [] }
+        const cid = Array.isArray(coldIds) && coldIds.length ? String(coldIds[0]) : ''
+        if (cid) {
+          const c = db.prepare('SELECT turn_ids FROM cold_events WHERE id=?').get(cid)
+          let ts = []
+          try { ts = JSON.parse((c && c.turn_ids) || '[]') } catch { ts = [] }
+          if (Array.isArray(ts) && ts.some((t) => fg.has(String(t)))) continue
+        }
+      } catch { /* 忘口查不了就照常（不能因为过滤把联想全弄没） */ }
+    }
 
     items.push({
       id: r.id, title: r.title, story: r.story,
