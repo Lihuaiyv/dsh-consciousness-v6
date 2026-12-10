@@ -674,6 +674,11 @@
       "file": "test/cf-null.test.mjs",
       "timeoutMs": 60000,
       "expect": 3
+    },
+    {
+      "file": "test/shared-gate.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 3
     }
   ]
 }

@@ -771,6 +771,14 @@ export function resolveAsRelatedFlag(db) {
   } catch { return false }
 }
 
+/** 加固开关：因果族也必须两边都有共同对象（event.causal.sharedgate=on）。默认关。 */
+export function sharedGateFlag(db) {
+  try {
+    const r = db.prepare("SELECT value FROM flags WHERE key='event.causal.sharedgate'").get()
+    return String((r && r.value) || '') === 'on'
+  } catch { return false }
+}
+
 export const isDone = (db, id, rubric = RUBRIC) => flagGet(db, fkey('done', rubric, id)) != null
 /** 清掉「影子期记下的 done」（payload.shadow=true），翻正式前跑一次——影子判的不能算判过。 */
 export function clearShadowDone(db, rubric = RUBRIC) {
@@ -836,7 +844,7 @@ const jsonReason = (o) => JSON.stringify({ why: '', side: '', frag: '', cf: null
  * 把一次判决变成要写的行（纯函数）。
  * verify：核验结果；cf：undefined（不适用）/ null（反事实没给出可用输出）/ {still}。
  */
-export function buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso, aid, looseRelated = false, support = '', resolveAsRelated = false }) {
+export function buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso, aid, looseRelated = false, support = '', resolveAsRelated = false, requireSharedCausal = false }) {
   // 2026-12-08（竖审 P2）：valid_from = 较晚那件（B）的 end_at——B 一定晚于 A（judgeEvent 挡了 A>=B），
   // 用 max(A.end_at,B.end_at) 在两件时间重叠时会偏。
   const base = { agent_id: aid, level: 0, judge, created_at: nowIso, updated_at: nowIso, valid_from: String(B.end_at), valid_to: null, resolution: null }
@@ -876,6 +884,10 @@ export function buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso
       return mk(kind, 'candidate', { ...common, reason: { ...rs, verify: 'ok', uses: 'miss' } })
     }
     const usesFrag = uses && uses.frag ? { uses_frag: uses.frag, uses_text: uses.evidence } : {}
+    // 2026-12-10（加固）：因果族也要共同对象——只靠「顺着做」的 enable 最容易把相邻的事硬连
+    if (requireSharedCausal && !(shared && shared.ok)) {
+      return mk(kind, 'candidate', { ...common, reason: { ...rs, ...usesFrag, verify: 'ok', shared: 'miss', note: 'shared-gate->candidate' } })
+    }
     // 2026-12-08（竖审 P1-2）：direction='uncertain' 的因果边现在读口一条都不认（只认 forward / related），
     // 写了读不到还占因果入度——按设计原话「读时只当有关」降成 related weak；共同对象站不住就只留 candidate。
     if (String(judged.arrow) === 'unknown') {
@@ -981,7 +993,7 @@ export const judgeTag = (model = 'qwen2.5-14b') => `local:${model}@${RUBRIC}`
  * 因果族改由 uses（A 里被 B 用到的原话也要逐字核得上）把关。
  * 返回 { row, judged, verify, uses, cf, calls } 或 { failed:'seam', calls }。
  */
-export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = judgeTag(), nowIso = new Date().toISOString(), aid, cf: useCf = false, extraFacts = '', strictSide = false, pointThenTake = false, looseRelated = false, twoStage = false, usesPick = false, listwise = false, revise = false, vote = 0, compact = false, resolveAsRelated = false }) {
+export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = judgeTag(), nowIso = new Date().toISOString(), aid, cf: useCf = false, extraFacts = '', strictSide = false, pointThenTake = false, looseRelated = false, twoStage = false, usesPick = false, listwise = false, revise = false, vote = 0, compact = false, resolveAsRelated = false, requireSharedCausal = false }) {
   // D3：事卡进判词时，接缝只留短版（卡里已有目标/过程），省 token 把中间过程带进来
   const seam = seamOf(fragsA, fragsB, compact ? { chars: 600, per: 300 } : undefined)
   // 2026-12-09（W4.6/P1）：共同对象不再是让模型凭空写，而是代码先算「两边原话都真有的候选」，模型只选编号
@@ -1101,7 +1113,7 @@ export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = ju
       support = verify.ok ? (shared && shared.ok ? 'verbatim' : 'none') : 'none'
     }
   }
-  const row = buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso, aid, looseRelated, support, resolveAsRelated })
+  const row = buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso, aid, looseRelated, support, resolveAsRelated, requireSharedCausal })
   return { row, judged, verify, uses, shared, cf, calls, support }
 }
 
@@ -1157,7 +1169,7 @@ export async function judgeEvent(db, aid, B, { complete, judge = judgeTag(), par
     const existing = pairRows(db, aid, A.id, B.id)
     if (existing.some((r) => String(r.judge || '').endsWith('@' + RUBRIC))) continue
     const fragsA = fragmentsOf(db, aid, A.id)
-    const pj = await judgePairLink({ A, B, fragsA, fragsB, complete, judge, nowIso, aid, cf, revise, vote, resolveAsRelated: resolveAsRelatedFlag(db) })
+    const pj = await judgePairLink({ A, B, fragsA, fragsB, complete, judge, nowIso, aid, cf, revise, vote, resolveAsRelated: resolveAsRelatedFlag(db), requireSharedCausal: sharedGateFlag(db) })
     out.calls += pj.calls
     if (pj.failed) return fail(pj.failed)
     // I6（2026-12-10）：情绪后置核验——只写理由字段，不改 status（判词不吃情绪）
