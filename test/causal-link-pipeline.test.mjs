@@ -468,8 +468,8 @@ ok('队列块：causal: 标签归夜间整理块（块 3）', ['causal:triage', 
   const f = fake({ triage: T1, seam: SEAM_CAUSE, cf: 'x' })
   const r = await judgeEvent(T.db, AID, B, { ...OPT, complete: f.complete, shadow: true, revise: true, vote: 3 })
   ok('影子：走完整判、但一条边都不写', r.calls >= 2 && edges(T.db).length === 0, r)
-  ok('影子：记了「影子 done」（否则同一件每夜重判）', isDone(T.db, 'B') === true && r.shadowed === 1)
-  ok('影子：clearShadowDone 之后回到「没判过」，可以翻正式重判', clearShadowDone(T.db) === 1 && isDone(T.db, 'B') === false)
+  ok('影子：不碰正式 done，改记 shadowdone（同一天不会重复影子判）', isDone(T.db, 'B') === false && r.shadowed === 1 && T.db.prepare("SELECT COUNT(*) n FROM flags WHERE key LIKE '%.shadowdone.%'").get().n === 1)
+  ok('影子：clearShadowDone 清掉 shadowdone，正式 done 不受影响', clearShadowDone(T.db) === 1 && T.db.prepare("SELECT COUNT(*) n FROM flags WHERE key LIKE '%.shadowdone.%'").get().n === 0 && isDone(T.db, 'B') === false)
   T.close()
 }
 

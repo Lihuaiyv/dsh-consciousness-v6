@@ -270,12 +270,38 @@ export function createWorkers(deps) {
     if (nightlyTimer.unref) nightlyTimer.unref()
   }
 
+  /**
+   * 影子判边自己的节拍（2026-12-10）：不挂在「缺日记」的夜间整理上——
+   * 日记已经存在的天，runNightly 不跑，影子就永远不跑。每 30 分钟看一眼有没有没影子判过的天。
+   */
+  async function shadowTick(reason) {
+    let d
+    try { d = ensureDb() } catch { return }
+    let on = false
+    try { on = String(getFlag(d, 'event.causal.shadow') || 'off') === 'on' } catch { on = false }
+    if (!on) return
+    const L = await import('../modules/event_causal_link.js')
+    let revise = false
+    let vote = 0
+    try { revise = String(getFlag(d, 'event.causal.revise') || 'off') === 'on' } catch { revise = false }
+    try { vote = Number(getFlag(d, 'event.causal.vote') || 0) || 0 } catch { vote = 0 }
+    for (const aid of enabledAgentIds(d)) {
+      const days = L.shadowDays(d, aid, { today: localDay(new Date()), limit: 1 })
+      if (!days.length) continue
+      const day = days[0]
+      try {
+        const sum = await L.judgeDay(d, aid, day, { complete: L.localCompleteFor(d), canContinue: () => true, shadow: true, revise, vote })
+        __probe(`shadow-tick(${reason}) ${day} events=${sum.events} shadow=${sum.shadowed || 0} calls=${sum.calls}`)
+      } catch (e) { __probe('shadow-tick-err:' + String((e && e.message) || e).slice(0, 120)) }
+    }
+  }
+
   function startNightlyWorker() {
     // 启动后补一次：关机 / 休眠期间错过的日记在这里补上（等 archive 迁移先跑完）
-    const boot = setTimeout(() => { catchUpDiaries('boot') }, 15000)
+    const boot = setTimeout(() => { catchUpDiaries('boot').catch(() => {}); shadowTick('boot').catch(() => {}) }, 15000)
     if (boot.unref) boot.unref()
     // 每半小时兜底一次：睡醒、久开后跨天、准点定时器被挂起，都能接上
-    const tick = setInterval(() => { catchUpDiaries('tick') }, 30 * 60 * 1000)
+    const tick = setInterval(() => { catchUpDiaries('tick').catch(() => {}); shadowTick('tick').catch(() => {}) }, 30 * 60 * 1000)
     if (tick.unref) tick.unref()
     scheduleNightly()
   }

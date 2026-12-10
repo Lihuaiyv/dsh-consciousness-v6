@@ -765,12 +765,22 @@ const flagSet = (db, k, v) => db.prepare('INSERT INTO flags(key,value) VALUES(?,
 export const isDone = (db, id, rubric = RUBRIC) => flagGet(db, fkey('done', rubric, id)) != null
 /** 清掉「影子期记下的 done」（payload.shadow=true），翻正式前跑一次——影子判的不能算判过。 */
 export function clearShadowDone(db, rubric = RUBRIC) {
-  const rows = db.prepare("SELECT key, value FROM flags WHERE key LIKE ?").all(`event.causal.link.${rubric}.done.%`)
   let n = 0
-  for (const r of rows) {
+  // 旧版：影子也记过 done（payload.shadow=true）
+  for (const r of db.prepare("SELECT key, value FROM flags WHERE key LIKE ?").all(`event.causal.link.${rubric}.done.%`)) {
     try { if (JSON.parse(r.value).shadow === true) { db.prepare('DELETE FROM flags WHERE key=?').run(r.key); n++ } } catch { /* 坏值不动 */ }
   }
+  // 新版：影子单独记 shadowdone（不影响正式 done）
+  n += db.prepare("DELETE FROM flags WHERE key LIKE ?").run(`event.causal.link.${rubric}.shadowdone.%`).changes
   return n
+}
+
+/** 影子待判的天：有件、且该天还有件没影子判过。 */
+export function shadowDays(db, aid, { today = new Date().toISOString().slice(0, 10), limit = 1 } = {}) {
+  const rows = db.prepare(`SELECT e.day day, COUNT(*) n,
+      SUM(CASE WHEN EXISTS (SELECT 1 FROM flags f WHERE f.key='event.causal.link.' || ? || '.shadowdone.' || e.id) THEN 1 ELSE 0 END) done
+    FROM events_v2 e WHERE e.agent_id=? AND e.day<? GROUP BY e.day ORDER BY e.day`).all(RUBRIC, aid, today)
+  return rows.filter((r) => Number(r.done) < Number(r.n)).slice(0, limit).map((r) => r.day)
 }
 export const markDone = (db, id, payload = {}, rubric = RUBRIC) => flagSet(db, fkey('done', rubric, id), JSON.stringify({ ...payload, at: new Date().toISOString() }))
 export const failCount = (db, id, rubric = RUBRIC) => Number(flagGet(db, fkey('fail', rubric, id))) || 0
@@ -1089,7 +1099,8 @@ export async function judgeEvent(db, aid, B, { complete, judge = judgeTag(), par
   if (typeof complete !== 'function') throw new Error('judgeEvent 需要注入 complete')
   const out = { id: B.id, calls: 0, scope: 0, capped: false, picks: 0, wrote: [], newLine: false }
   // 2026-12-08（竖审 P1-4）：done 账里存了内容指纹；指纹变了（重切更新过内容）就重判，否则跳过。
-  const done = donePayload(db, B.id)
+  // 影子模式不看正式 done：同一件可以被影子重判一次（影子账另记，不动正式账）
+  const done = shadow ? null : donePayload(db, B.id)
   if (done) {
     if (done.sig === eventSig(B)) return { ...out, skipped: 'done' }
     try { db.prepare('DELETE FROM flags WHERE key=?').run(fkey('done', RUBRIC, B.id)) } catch { /* 清不掉就继续判 */ }
@@ -1147,10 +1158,9 @@ export async function judgeEvent(db, aid, B, { complete, judge = judgeTag(), par
   // 「新起一条线」= 没连上任何读得到的边（confirmed / weak）
   out.newLine = !out.wrote.some((w) => w.status === 'confirmed' || w.status === 'weak')
   if (shadow) {
-    // 影子：记一笔，不写边；但**要记 done**，否则同一件每夜重判、永远推不动。
-    // 翻正式时先清掉影子 done：clearShadowDone(db) 只删 payload.shadow=true 的那些。
+    // 影子：只记影子账（不写边、不动正式 done）。shadowdone 防同一件反复影子判。
     flagSet(db, `event.causal.shadow.${RUBRIC}.${B.id}`, JSON.stringify({ at: nowIso, revise, vote, pairs: out.shadow || [] }))
-    markDone(db, B.id, { shadow: true, pairs: out.pairs, sig: eventSig(B) })
+    flagSet(db, `event.causal.link.${RUBRIC}.shadowdone.${B.id}`, JSON.stringify({ at: nowIso }))
     return { ...out, shadowed: (out.shadow || []).length }
   }
   markDone(db, B.id, { picks: out.picks, pairs: out.pairs, wrote: out.wrote.length, sig: eventSig(B) })
