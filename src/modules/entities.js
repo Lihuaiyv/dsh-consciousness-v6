@@ -10,6 +10,7 @@
 
 import { now } from '../db.js'
 import { nid } from '../kernel.js'
+import { isStopName } from './name_stop.js'
 import { setMemoryEntity } from './memory.js'
 
 const STOP = new Set(['这个', '那个', '我们', '你们', '他们', '自己', '什么', '怎么', '东西', '事情', '问题'])
@@ -91,6 +92,8 @@ function touch(db, row) {
 export function resolveEntity(db, aid, name, kind = 'thing') {
   const key = normalizeName(name)
   if (!key) return null
+  // W6：泛词不当实体（模型 / 代码 / 问题 / 主人……）
+  if (isStopName(name)) return null
   try {
     const byName = db.prepare('SELECT * FROM entities WHERE agent_id=? AND name=?').get(aid, key)
     if (byName) return touch(db, byName)

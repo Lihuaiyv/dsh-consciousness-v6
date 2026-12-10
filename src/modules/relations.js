@@ -9,6 +9,8 @@
  * 五-关系统筹-v2.md §3–§7 是这份实现的说明书。
  */
 import crypto from 'node:crypto'
+import { isStopName } from './name_stop.js'
+export { isStopName }
 import { now } from '../db.js'
 import { err, nid, agent, active, tx } from '../kernel.js'
 import { applyEvent, habitOf, weightOf, stimulusKey, repairTrust, REL_DEFAULTS } from '../algo/reldyn.js'
@@ -168,6 +170,8 @@ export function commit(db, aid, ev = {}) {
   agent(db, aid)
   return tx(db, () => {
     const muts = (ev.mutations || []).map((m) => materialize(m))
+      // W6：泛词人物不落库（「模型 / 代码 / 问题」不是人）。
+      .filter((m) => !(m && m.op === 'person.create' && isStopName(m.person && m.person.name) && !(m.person && m.person.tier === 'owner')))
     const row = insertEvent(db, aid, { ...ev, mutations: muts })
     if (!row.dup) for (const m of muts) applyMutation(db, aid, m, row.id, row.at)
     return { id: row.id, dup: row.dup, mutations: row.dup ? 0 : muts.length, at: row.at }
