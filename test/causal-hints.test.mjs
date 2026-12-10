@@ -31,5 +31,10 @@ db.prepare('INSERT INTO affair_rows(id, agent_id, conversation_id, day, at, text
 const h3 = hintText(db, AID, { id: 'HA' }, { id: 'HC' })
 ok('结构提示：两个目标不同 → 标明「不同目标」', h3.includes('不同目标') && h3.includes('把阈值调好') && h3.includes('吃点好的'), h3)
 
+const h4 = hintText(db, AID, { id: 'HA' }, { id: 'HC' }, { positiveOnly: true })
+ok('正面模式：没命中就什么都不说（不写否定）', h4 === '', h4)
+const h5 = hintText(db, AID, { id: 'HA' }, { id: 'HA' }, { positiveOnly: true })
+ok('正面模式：命中/同目标时写出来，并注明「当加分」', h5.includes('当加分') && h5.includes('同一个目标'), h5)
+
 T.close()
 done()

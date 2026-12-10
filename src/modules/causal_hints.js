@@ -55,7 +55,7 @@ export function motiveOf(db, aid, evId) {
 }
 
 /** 给判词的「结构提示」：A 的产出物 + B 里出现了哪些 + 两条动机是否同一目标。 */
-export function hintText(db, aid, A, B) {
+export function hintText(db, aid, A, B, { positiveOnly = false } = {}) {
   const lines = []
   const prod = produceOf(db, aid, A.id)
   if (prod.length) {
@@ -63,11 +63,19 @@ export function hintText(db, aid, A, B) {
       try { return db.prepare("SELECT group_concat(text,' ') t FROM fragments WHERE agent_id=? AND id IN (SELECT fragment_id FROM event_members WHERE event_id=?)").get(aid, B.id).t || '' } catch { return '' }
     })()
     const hit = prod.filter((p) => bText.includes(p.text)).map((p) => p.text)
-    lines.push(`A 留下的具体物：${prod.map((p) => p.text).join('、')}`)
-    lines.push(hit.length ? `B 原文里出现了：${hit.join('、')}` : 'B 原文里一个都没提到')
+    if (hit.length) {
+      lines.push(`A 留下的具体物：${prod.map((p) => p.text).join('、')}`)
+      lines.push(`B 原文里出现了：${hit.join('、')}（这条可当加分，不当否决）`)
+    } else if (!positiveOnly) {
+      lines.push(`A 留下的具体物：${prod.map((p) => p.text).join('、')}`)
+      lines.push('B 原文里一个都没提到')
+    }
   }
   const mA = motiveOf(db, aid, A.id)
   const mB = motiveOf(db, aid, B.id)
-  if (mA && mB) lines.push(mA === mB ? `两条属于同一个目标：${mA}` : `A 的目标：${mA}；B 的目标：${mB}（不同目标）`)
+  if (mA && mB) {
+    if (mA === mB) lines.push(`两条属于同一个目标：${mA}（可当加分）`)
+    else if (!positiveOnly) lines.push(`A 的目标：${mA}；B 的目标：${mB}（不同目标）`)
+  }
   return lines.join('\n')
 }
