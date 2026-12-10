@@ -23,4 +23,15 @@ db.prepare("UPDATE forgotten_turn SET undone_at='2026-12-10T00:00:00Z' WHERE age
 const back = recallEvents(db, AID, '红烧肉怎么做', { limit: 3, minScore: 0.01 })
 ok('解除后又回来', back.ok && back.items.length === 1, back)
 
+// 健壮性：turn_ids 坏成非 JSON 时，不能因为过滤把联想全弄没（宁可多露，不能崩）
+db.prepare("UPDATE forgotten_turn SET undone_at=NULL WHERE agent_id=? AND turn_id=?").run(AID, 'turn_hide_1')
+db.prepare("UPDATE cold_events SET turn_ids='not-json' WHERE id='cold_x'").run()
+const bad = recallEvents(db, AID, '红烧肉怎么做', { limit: 3, minScore: 0.01 })
+ok('坏数据不崩、照常联想', bad.ok && bad.items.length === 1, bad)
+
+// 健壮性：冷事被删了也不崩
+db.prepare("DELETE FROM cold_events WHERE id='cold_x'").run()
+const gone = recallEvents(db, AID, '红烧肉怎么做', { limit: 3, minScore: 0.01 })
+ok('冷事缺失不崩', gone.ok === true, gone)
+
 done()

@@ -132,6 +132,19 @@ export function recallEvents(db, aid, text, { limit = 3, minScore = MIN_SCORE, n
   // 2026-12-10（D137）：事件联想是「露面」路径，必须过忘口——冷事挂了被收起来的轮，就别再拿出来。
   let fg = new Set()
   try { fg = forgottenTurnIds(db, aid) } catch { fg = new Set() }
+  // 同一件冷事会被反复查：缓存一轮，别每行一条 SQL。
+  const coldTurns = new Map()
+  const turnsOfCold = (cid) => {
+    if (coldTurns.has(cid)) return coldTurns.get(cid)
+    let ts = []
+    try {
+      const c = db.prepare('SELECT turn_ids FROM cold_events WHERE id=?').get(cid)
+      try { ts = JSON.parse((c && c.turn_ids) || '[]') } catch { ts = [] }
+    } catch { ts = [] }
+    if (!Array.isArray(ts)) ts = []
+    coldTurns.set(cid, ts)
+    return ts
+  }
 
   // 抓手稀有度（IDF 思路）：先数每个抓手被多少件事用了。
   // 「继续 / 代码 / 微信 / 感觉」这种泛词 df 高 → 权重 0，不单独触发；
@@ -192,12 +205,7 @@ export function recallEvents(db, aid, text, { limit = 3, minScore = MIN_SCORE, n
         let coldIds = []
         try { coldIds = JSON.parse(r.cold_ids || '[]') } catch { coldIds = [] }
         const cid = Array.isArray(coldIds) && coldIds.length ? String(coldIds[0]) : ''
-        if (cid) {
-          const c = db.prepare('SELECT turn_ids FROM cold_events WHERE id=?').get(cid)
-          let ts = []
-          try { ts = JSON.parse((c && c.turn_ids) || '[]') } catch { ts = [] }
-          if (Array.isArray(ts) && ts.some((t) => fg.has(String(t)))) continue
-        }
+        if (cid && turnsOfCold(cid).some((t) => fg.has(String(t)))) continue
       } catch { /* 忘口查不了就照常（不能因为过滤把联想全弄没） */ }
     }
 

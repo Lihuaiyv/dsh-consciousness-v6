@@ -693,7 +693,7 @@
     {
       "file": "test/event-recall-hide.test.mjs",
       "timeoutMs": 60000,
-      "expect": 3
+      "expect": 5
     }
   ]
 }
