@@ -644,6 +644,11 @@
       "file": "test/affair-link.test.mjs",
       "timeoutMs": 60000,
       "expect": 6
+    },
+    {
+      "file": "test/causal-hints.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 7
     }
   ]
 }
