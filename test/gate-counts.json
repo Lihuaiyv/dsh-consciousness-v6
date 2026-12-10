@@ -659,6 +659,11 @@
       "file": "test/event-digest-compact.test.mjs",
       "timeoutMs": 60000,
       "expect": 3
+    },
+    {
+      "file": "test/d4-resolve.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 4
     }
   ]
 }

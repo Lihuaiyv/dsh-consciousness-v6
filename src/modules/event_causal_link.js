@@ -827,7 +827,7 @@ const jsonReason = (o) => JSON.stringify({ why: '', side: '', frag: '', cf: null
  * 把一次判决变成要写的行（纯函数）。
  * verify：核验结果；cf：undefined（不适用）/ null（反事实没给出可用输出）/ {still}。
  */
-export function buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso, aid, looseRelated = false, support = '' }) {
+export function buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso, aid, looseRelated = false, support = '', resolveAsRelated = false }) {
   // 2026-12-08（竖审 P2）：valid_from = 较晚那件（B）的 end_at——B 一定晚于 A（judgeEvent 挡了 A>=B），
   // 用 max(A.end_at,B.end_at) 在两件时间重叠时会偏。
   const base = { agent_id: aid, level: 0, judge, created_at: nowIso, updated_at: nowIso, valid_from: String(B.end_at), valid_to: null, resolution: null }
@@ -843,7 +843,10 @@ export function buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso
     }
   }
   if (judged.relation === 'none') return mk('none', 'rejected', { pull: 0, reason: { why: judged.why } })
-  const kind = judged.relation
+  // 2026-12-10（D4）：resolve 降族——它不是被定义清楚的因果，实测确认边里 57% 是它、结构上只有 15% 像真收口
+  let kind = judged.relation
+  let resolveDown = false
+  if (kind === 'resolve' && resolveAsRelated) { kind = 'related'; resolveDown = true }
   // 存核验过的那一段原话，不存模型抄得乱七八糟的整坨
   const common = { tier: judged.tier, confidence: judged.confidence, evidence: (verify && verify.ok && verify.evidence) || judged.evidence, arrow: judged.arrow }
   const rs = { why: judged.why, side: verify && verify.side, frag: verify && verify.frag, also: judged.also, tier: judged.tier }
@@ -884,7 +887,7 @@ export function buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso
       if (looseRelated) return mk('related', 'weak', { ...common, pull: 0.1, reason: { ...rs, why: judged.why, verify: 'ok', shared: 'miss', support: support || 'none', note: 'shared-miss->weak' } })
       return mk('none', 'rejected', { pull: 0, confidence: judged.confidence, reason: { why: judged.why, demotedFrom: 'related', shared: 'miss' } })
     }
-    return mk('related', 'weak', { ...common, reason: { ...rs, verify: 'ok', support: support || 'verbatim', shared: shared && shared.text ? shared.text : '' } })
+    return mk('related', 'weak', { ...common, reason: { ...rs, verify: 'ok', support: support || 'verbatim', shared: shared && shared.text ? shared.text : '', ...(resolveDown ? { note: 'resolve->related' } : {}) } })
   }
   // same_as / subevent：结构关系，没明说没把握就 confirmed
   return mk(kind, unsure(judged.confidence) ? 'candidate' : 'confirmed', { ...common, reason: { ...rs, verify: 'ok' } })
@@ -968,7 +971,7 @@ export const judgeTag = (model = 'qwen2.5-14b') => `local:${model}@${RUBRIC}`
  * 因果族改由 uses（A 里被 B 用到的原话也要逐字核得上）把关。
  * 返回 { row, judged, verify, uses, cf, calls } 或 { failed:'seam', calls }。
  */
-export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = judgeTag(), nowIso = new Date().toISOString(), aid, cf: useCf = false, extraFacts = '', strictSide = false, pointThenTake = false, looseRelated = false, twoStage = false, usesPick = false, listwise = false, revise = false, vote = 0, compact = false }) {
+export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = judgeTag(), nowIso = new Date().toISOString(), aid, cf: useCf = false, extraFacts = '', strictSide = false, pointThenTake = false, looseRelated = false, twoStage = false, usesPick = false, listwise = false, revise = false, vote = 0, compact = false, resolveAsRelated = false }) {
   // D3：事卡进判词时，接缝只留短版（卡里已有目标/过程），省 token 把中间过程带进来
   const seam = seamOf(fragsA, fragsB, compact ? { chars: 600, per: 300 } : undefined)
   // 2026-12-09（W4.6/P1）：共同对象不再是让模型凭空写，而是代码先算「两边原话都真有的候选」，模型只选编号
@@ -1088,7 +1091,7 @@ export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = ju
       support = verify.ok ? (shared && shared.ok ? 'verbatim' : 'none') : 'none'
     }
   }
-  const row = buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso, aid, looseRelated, support })
+  const row = buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso, aid, looseRelated, support, resolveAsRelated })
   return { row, judged, verify, uses, shared, cf, calls, support }
 }
 
