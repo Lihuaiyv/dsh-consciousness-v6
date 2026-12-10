@@ -60,12 +60,14 @@ let cleared = 0
 for (const r of shadowDone) {
   try { if (JSON.parse(r.value).shadow === true) { del(r.key); cleared++ } } catch { /* 坏值不动 */ }
 }
+// 新影子账（shadowdone）也清掉，免得翻正式后还挡着影子
+const shadowDoneNew = db.prepare("DELETE FROM flags WHERE key LIKE 'event.causal.link.r8.shadowdone.%'").run().changes
 set('event.causal.shadow', arg('shadow', 'off'))
 if (arg('revise', null) !== null) set('event.causal.revise', arg('revise'))
 if (arg('vote', null) !== null) set('event.causal.vote', arg('vote'))
 
 const after = Object.fromEntries(KEYS.map((k) => [k, get(k) || '(空)']))
 console.log('\n== 写完了 ==')
-console.log('  清掉影子 done:', cleared, '件')
+console.log('  清掉影子 done:', cleared, '件；清掉 shadowdone:', shadowDoneNew, '件')
 for (const k of KEYS) console.log(`  ${k}: ${before[k]} → ${after[k]}`)
 db.close()
