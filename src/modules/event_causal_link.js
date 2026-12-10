@@ -779,6 +779,14 @@ export function sharedGateFlag(db) {
   } catch { return false }
 }
 
+/** 反事实接线开关（event.causal.cf=on）：默认关，开了每对因果候选多一次调用。 */
+export function cfFlag(db) {
+  try {
+    const r = db.prepare("SELECT value FROM flags WHERE key='event.causal.cf'").get()
+    return String((r && r.value) || '') === 'on'
+  } catch { return false }
+}
+
 export const isDone = (db, id, rubric = RUBRIC) => flagGet(db, fkey('done', rubric, id)) != null
 /** 清掉「影子期记下的 done」（payload.shadow=true），翻正式前跑一次——影子判的不能算判过。 */
 export function clearShadowDone(db, rubric = RUBRIC) {
@@ -1170,7 +1178,7 @@ export async function judgeEvent(db, aid, B, { complete, judge = judgeTag(), par
     const existing = pairRows(db, aid, A.id, B.id)
     if (existing.some((r) => String(r.judge || '').endsWith('@' + RUBRIC))) continue
     const fragsA = fragmentsOf(db, aid, A.id)
-    const pj = await judgePairLink({ A, B, fragsA, fragsB, complete, judge, nowIso, aid, cf, revise, vote, resolveAsRelated: resolveAsRelatedFlag(db), requireSharedCausal: sharedGateFlag(db) })
+    const pj = await judgePairLink({ A, B, fragsA, fragsB, complete, judge, nowIso, aid, cf: cf || cfFlag(db), revise, vote, resolveAsRelated: resolveAsRelatedFlag(db), requireSharedCausal: sharedGateFlag(db) })
     out.calls += pj.calls
     if (pj.failed) return fail(pj.failed)
     // I6（2026-12-10）：情绪后置核验——只写理由字段，不改 status（判词不吃情绪）

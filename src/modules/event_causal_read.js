@@ -165,7 +165,15 @@ function loadEvents(db, aid, ids) {
   return out
 }
 
-const score = (e) => Math.abs(Number(e.pull) || 0) * (Number(e.confidence) || 0)
+// I6（2026-12-10）：带情绪后置核验的边，给 ≤5% 的微弱加权（没 feelΔ 的边不变）
+export const feelBoost = (e) => {
+  try {
+    const fd = JSON.parse((e && e.reason) || '{}').feelDelta
+    if (!Number.isFinite(fd)) return 1
+    return 1 + 0.05 * Math.tanh(fd / 0.3)
+  } catch { return 1 }
+}
+const score = (e) => Math.abs(Number(e.pull) || 0) * (Number(e.confidence) || 0) * feelBoost(e)
 
 /**
  * 沿边走：返回结构化的「线」。
