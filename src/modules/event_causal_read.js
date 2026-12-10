@@ -205,18 +205,36 @@ export function traceOf(db, aid, seedId, { nowMs = Date.now(), forgotten = null,
   for (const e of all) if (near.has(e.from_id)) ids.add(e.to_id)
   const evs = loadEvents(db, aid, [...ids])
   // 件层的 HIDE：一次批量算每件的「被忘 turn 比例 ≥ hideRatio」
+  const hiddenTx = new Map()
   if (fg && fg.size) {
     const idList = [...ids]
     for (let i = 0; i < idList.length; i += 400) {
       const part = idList.slice(i, i + 400)
       try {
-        const rows = db.prepare(`SELECT m.event_id e, f.turn_id t FROM event_members m JOIN fragments f ON f.id=m.fragment_id
+        const rows = db.prepare(`SELECT m.event_id e, f.turn_id t, f.text tx FROM event_members m JOIN fragments f ON f.id=m.fragment_id
           WHERE f.agent_id=? AND m.event_id IN (${part.map(() => '?').join(',')}) AND f.turn_id IS NOT NULL AND f.turn_id<>''`).all(aid, ...part)
         const byEv = new Map()
         for (const r of rows) { if (!byEv.has(r.e)) byEv.set(r.e, []); byEv.get(r.e).push(String(r.t)) }
+        for (const r of rows) { if (r.tx && fg.has(String(r.t))) { if (!hiddenTx.has(r.e)) hiddenTx.set(r.e, []); hiddenTx.get(r.e).push(String(r.tx)) } }
         for (const [ev, ts] of byEv) if (ts.length && ts.filter((t) => fg.has(t)).length / ts.length >= READ.hideRatio) hiddenEventIds.add(ev)
       } catch { /* 老库没有件表就都不隐藏 */ }
     }
+  }
+  // W6：引语脱敏——件没整件藏，但引语里若有「来自被忘轮」的原句，不能拿来当标题/话头。
+  if (hiddenTx.size) {
+    try {
+      const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, '')
+      for (const [eid, texts] of hiddenTx) {
+        const ev = evs.get(eid)
+        if (!ev) continue
+        let qs = []
+        try { qs = JSON.parse(ev.quotes || '[]') } catch { qs = [] }
+        if (!Array.isArray(qs) || !qs.length) continue
+        const bad = texts.map(norm).filter(Boolean)
+        const keep = qs.filter((q) => { const n = norm(q); return !(n && bad.some((b) => n === b || n.includes(b) || b.includes(n))) })
+        try { ev.quotes = JSON.stringify(keep) } catch { /* 改不动就当没脱敏 */ }
+      }
+    } catch { /* 脱敏失败不影响读口本身 */ }
   }
   const seed = evs.get(seedId)
   if (!seed || String(seed.status || '') === 'closed' || hiddenEventIds.has(seedId)) return null

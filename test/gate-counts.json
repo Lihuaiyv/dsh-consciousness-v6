@@ -708,7 +708,7 @@
     {
       "file": "test/forget-cases.test.mjs",
       "timeoutMs": 60000,
-      "expect": 6
+      "expect": 7
     }
   ]
 }

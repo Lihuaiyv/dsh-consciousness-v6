@@ -1,6 +1,6 @@
 /** W6 忘口反例（第一批）：整件藏 / 边任一头藏 / 事实支撑全藏 / 读口不吐。 */
 import { forgottenItemIds } from '../src/modules/visibility.js'
-import { eventHidden, seedsV2, readLineV2, traceOf } from '../src/modules/event_causal_read.js'
+import { eventHidden, seedsV2, readLineV2, traceOf, lineOf } from '../src/modules/event_causal_read.js'
 import { addEvent, makeDb, checker } from './lib-causal-fixture.mjs'
 
 const { ok, done } = checker()
@@ -32,6 +32,14 @@ db.prepare("INSERT INTO memory_items(id,agent_id,type,text,source,last_decay_at,
   .run('mem_x', AID, 'fact', '红烧肉要放糖', 'chat', t0, t0, 'turn_evB_0', 'active')
 const drop = forgottenItemIds(db, AID, [{ id: 'mem_x' }])
 ok('事实支撑全藏：被标 drop', drop.has('mem_x'), [...drop])
+
+// 引语脱敏：件没整件藏（1/3 藏），但引语里藏轮那句不能当话头
+addEvent(db, { id: 'evC', startAt: t0, endAt: new Date(Date.parse(t0) + 60e3).toISOString(), title: '', cues: ['红烧肉'], frags: [['user', '今天做红烧肉'], ['assistant', '好吃'], ['user', '红烧肉多放糖']] })
+db.prepare("UPDATE events_v2 SET quotes=? WHERE id='evC'").run(JSON.stringify(['红烧肉多放糖', '今天做红烧肉']))
+const fg2 = new Set(['turn_evC_1'])
+const tr = traceOf(db, AID, 'evC', { forgotten: fg2 })
+const lineC = tr ? lineOf(tr) : { text: '' }
+ok('引语脱敏：藏轮引语不露', !String(lineC.text || '').includes('红烧肉多放糖'), lineC)
 
 T.close()
 done()
