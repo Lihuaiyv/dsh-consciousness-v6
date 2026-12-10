@@ -39,19 +39,7 @@ export function pickReadLine(db, aid, { query = '', memories = [] } = {}) {
     })
     const one = pickOne(kept)
     if (!one) return null
-    // 2026-12-08（W3-3）：planner 先跑影子——只记账（预算/去哪条），不改注入。
-    try {
-      if (String(getFlag(db, 'inject.planner') || 'off') === 'shadow') {
-        const plan = planInjection(kept)
-        const total = Object.values(plan.tokens).reduce((a, b) => a + Number(b || 0), 0)
-        setFlag(db, 'inject.planner.shadow', JSON.stringify({
-          at: new Date().toISOString(),
-          kept: plan.kept.length, dropped: plan.dropped.length,
-          bySource: plan.bySource, tokens: plan.tokens, total,
-          picked: one.source,
-        }))
-      }
-    } catch { /* 记账失败不影响挑条 */ }
+    // 2026-12-10（清理）：planner 影子实验已收，删掉只写不读的 inject.planner.shadow 记账块。
     // W5：因果线（thread）自带完整格式，不截 60、不套 TAG，长度由 readLineV2 的 ≤200 预算管；
     // 其它来源仍按一行 ≤60 字（read_port 头注释的契约只对非 thread 来源）。
     const text = one.source === 'thread'

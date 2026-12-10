@@ -606,11 +606,6 @@
       "expect": 4
     },
     {
-      "file": "test/w3-planner-shadow.test.mjs",
-      "timeoutMs": 60000,
-      "expect": 5
-    },
-    {
       "file": "test/w2-feel-link.test.mjs",
       "timeoutMs": 60000,
       "expect": 6
