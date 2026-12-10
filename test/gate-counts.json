@@ -684,6 +684,11 @@
       "file": "test/read-feel-cf.test.mjs",
       "timeoutMs": 60000,
       "expect": 5
+    },
+    {
+      "file": "test/lock-atomic.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
     }
   ]
 }

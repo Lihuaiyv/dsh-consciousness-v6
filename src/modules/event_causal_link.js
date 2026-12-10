@@ -1455,18 +1455,16 @@ const LOCK_KEY = 'event.causal.link.busy'
  */
 export function acquireTickLock(db, { by = 'tick', ttlMs = 30 * 60e3 } = {}) {
   try {
-    const cur = flagGet(db, LOCK_KEY)
-    if (cur) {
-      try {
-        const o = JSON.parse(cur)
-        if (o && Number(o.at) && Date.now() - Number(o.at) < ttlMs) return null
-      } catch { /* 坏锁当过期 */ }
-    }
-    // 2026-12-08（横审 P1-1）：锁要有归属 token——release/refresh 只动自己的锁，
-    // 否则旧持有者收尾时会把新持有者的锁删掉（或给别人的锁续命）。
+    // 2026-12-10（W5 尾巴）：读-判-写不是原子操作，两个进程可能同时拿到锁。
+    // 改成一条 UPSERT：只有「没有锁」或「锁已过期」时 WHERE 才成立，changes===1 才算拿到。
     const token = Math.random().toString(36).slice(2, 10)
-    flagSet(db, LOCK_KEY, JSON.stringify({ by: String(by), at: Date.now(), token }))
-    return token
+    const now = Date.now()
+    const r = db.prepare(`INSERT INTO flags(key,value) VALUES(?,?)
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value
+      WHERE CAST(json_extract(flags.value,'$.at') AS INTEGER) IS NULL
+         OR CAST(json_extract(flags.value,'$.at') AS INTEGER) <= ?`)
+      .run(LOCK_KEY, JSON.stringify({ by: String(by), at: now, token }), now - ttlMs)
+    return r.changes === 1 ? token : null
   } catch { return null }
 }
 

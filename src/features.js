@@ -205,7 +205,8 @@ export function eventLineForTurn(db, aid, text, { channel = 'chat' } = {}) {
     let causalLine = ''
     try {
       if (String(getFlag(db, 'event.causal.inject') || 'off') === 'on') {
-        const r = readLineV2(db, aid, String(text || ''), { budget: Number(getParam(db, aid, 'event.causal.budget')) || 200 })
+        // 2026-12-10（W5 尾巴）：统一口预算写死 200——旧回调和新口一致，不再读参数分叉
+        const r = readLineV2(db, aid, String(text || ''), { budget: 200 })
         if (r && r.text) { causalLine = r.text; recordInject(db, aid, r, { channel }) }
       }
     } catch { /* 线读不出来不影响事件行 */ }
