@@ -709,6 +709,11 @@
       "file": "test/forget-cases.test.mjs",
       "timeoutMs": 60000,
       "expect": 7
+    },
+    {
+      "file": "test/diary-forget.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 3
     }
   ]
 }

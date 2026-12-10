@@ -336,14 +336,21 @@ export function collectCandidates(db, aid, day) {
       WHERE agent_id=? AND day=? ORDER BY COALESCE(start_at, created_at)`).all(aid, d)
     ev2All = evs.length
     // 2026-12-08（横竖审）：件里任一成员轮被忘，整件不进日记素材（摘要也可能带着忘掉的话）。
+    // 2026-12-10（W6）：不直接消失——留一条「标出来」的占位，日记里能看到“这天引用了后来被收起的话”。
     const forget = forgottenTurnIds(db, aid)
-    const live = evs.filter((e) => {
-      if (!forget.size) return true
+    for (const e of evs) {
       let turns = []
       try { turns = JSON.parse(e.turn_ids || '[]') } catch { turns = [] }
-      return !turns.some((t) => forget.has(String(t)))
-    })
-    for (const e of live) {
+      const hidden = forget.size > 0 && turns.some((t) => forget.has(String(t)))
+      if (hidden) {
+        out.push({
+          kind: 'ep', id: String(e.id) + '#forgotten', parent_id: null, virtual: true, session_id: e.session_id,
+          day: d, title: '（这一篇引用了后来被收起的话）', summary: '',
+          start_at: e.start_at, end_at: e.end_at, turns: 0, importance: 0.6, poignancy: null,
+          open_loops: [], created_at: e.created_at, source: 'ev2', forgotten_turns: true,
+        })
+        continue
+      }
       out.push({
         kind: 'ep', id: String(e.id), parent_id: null, virtual: false, session_id: e.session_id,
         day: d, title: String(e.title || clip(e.summary, 24)), summary: String(e.summary || ''),
