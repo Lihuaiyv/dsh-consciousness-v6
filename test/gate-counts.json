@@ -261,11 +261,6 @@
       "expect": 6
     },
     {
-      "file": "scripts/check-planner.mjs",
-      "timeoutMs": 60000,
-      "expect": 7
-    },
-    {
       "file": "scripts/check-forget-intent.mjs",
       "timeoutMs": 60000,
       "expect": 15

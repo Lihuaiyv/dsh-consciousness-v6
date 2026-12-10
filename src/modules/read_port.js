@@ -9,9 +9,7 @@
  */
 import { collectCandidates, pickOne } from './candidate_pool.js'
 import { forgottenTurnIds, turnRefsOfCandidate } from './visibility.js'
-import { planInjection } from './planner.js'
 import { recordSurfaced } from './surfacing.js'
-import { getFlag, setFlag } from '../kernel.js'
 import { budgetOf as injectBudgetOf } from './inject_budget.js'
 import { recordInject } from './event_causal_read.js'
 
