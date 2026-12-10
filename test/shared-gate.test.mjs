@@ -19,4 +19,7 @@ const on = buildRow({ ...args, requireSharedCausal: true })
 ok('开关 on：没共同对象 → candidate（不读）', on.status === 'candidate', on.status)
 try { ok('开关 on：理由留痕 shared-gate', JSON.parse(on.reason).note === 'shared-gate->candidate', JSON.parse(on.reason).note) } catch { ok('开关 on：理由留痕 shared-gate', false, on.reason) }
 
+const cause = buildRow({ ...args, judged: { ...judged, relation: 'cause' }, requireSharedCausal: 'enable' })
+ok('enable-only 模式：cause 不受影响（只卡 enable）', cause.status === 'confirmed', cause.status)
+
 done()

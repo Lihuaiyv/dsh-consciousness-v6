@@ -885,7 +885,8 @@ export function buildRow({ A, B, judged, verify, uses, shared, cf, judge, nowIso
     }
     const usesFrag = uses && uses.frag ? { uses_frag: uses.frag, uses_text: uses.evidence } : {}
     // 2026-12-10（加固）：因果族也要共同对象——只靠「顺着做」的 enable 最容易把相邻的事硬连
-    if (requireSharedCausal && !(shared && shared.ok)) {
+    // 取值：true=全部因果族；'enable'=只卡 enable（代价最小）
+    if (requireSharedCausal && (requireSharedCausal === true || (requireSharedCausal === 'enable' && kind === 'enable')) && !(shared && shared.ok)) {
       return mk(kind, 'candidate', { ...common, reason: { ...rs, ...usesFrag, verify: 'ok', shared: 'miss', note: 'shared-gate->candidate' } })
     }
     // 2026-12-08（竖审 P1-2）：direction='uncertain' 的因果边现在读口一条都不认（只认 forward / related），
