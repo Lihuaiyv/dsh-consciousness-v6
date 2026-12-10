@@ -648,7 +648,7 @@
     {
       "file": "test/causal-hints.test.mjs",
       "timeoutMs": 60000,
-      "expect": 7
+      "expect": 9
     }
   ]
 }
