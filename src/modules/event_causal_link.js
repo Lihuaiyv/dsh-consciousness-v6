@@ -968,8 +968,9 @@ export const judgeTag = (model = 'qwen2.5-14b') => `local:${model}@${RUBRIC}`
  * 因果族改由 uses（A 里被 B 用到的原话也要逐字核得上）把关。
  * 返回 { row, judged, verify, uses, cf, calls } 或 { failed:'seam', calls }。
  */
-export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = judgeTag(), nowIso = new Date().toISOString(), aid, cf: useCf = false, extraFacts = '', strictSide = false, pointThenTake = false, looseRelated = false, twoStage = false, usesPick = false, listwise = false, revise = false, vote = 0 }) {
-  const seam = seamOf(fragsA, fragsB)
+export async function judgePairLink({ A, B, fragsA, fragsB, complete, judge = judgeTag(), nowIso = new Date().toISOString(), aid, cf: useCf = false, extraFacts = '', strictSide = false, pointThenTake = false, looseRelated = false, twoStage = false, usesPick = false, listwise = false, revise = false, vote = 0, compact = false }) {
+  // D3：事卡进判词时，接缝只留短版（卡里已有目标/过程），省 token 把中间过程带进来
+  const seam = seamOf(fragsA, fragsB, compact ? { chars: 600, per: 300 } : undefined)
   // 2026-12-09（W4.6/P1）：共同对象不再是让模型凭空写，而是代码先算「两边原话都真有的候选」，模型只选编号
   const cands = (pointThenTake || twoStage || listwise) ? sharedCandidates(fragsA, fragsB) : []
   let calls = 0
