@@ -704,6 +704,11 @@
       "file": "test/rel-turn.test.mjs",
       "timeoutMs": 60000,
       "expect": 5
+    },
+    {
+      "file": "test/forget-cases.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 6
     }
   ]
 }

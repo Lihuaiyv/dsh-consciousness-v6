@@ -1,5 +1,6 @@
 /** W6 忘口反例（第一批）：整件藏 / 边任一头藏 / 事实支撑全藏 / 读口不吐。 */
-import { eventHidden, edgeHidden, seedsV2, readLineV2, traceOf } from '../src/modules/event_causal_read.js'
+import { forgottenItemIds } from '../src/modules/visibility.js'
+import { eventHidden, seedsV2, readLineV2, traceOf } from '../src/modules/event_causal_read.js'
 import { addEvent, makeDb, checker } from './lib-causal-fixture.mjs'
 
 const { ok, done } = checker()
@@ -16,14 +17,21 @@ const fg = new Set(['turn_evB_0'])
 ok('整件藏：evB 被认成藏了', eventHidden(db, AID, 'evB', fg) === true)
 ok('整件藏：evA 不藏', eventHidden(db, AID, 'evA', fg) === false)
 
-const edge = { from_id: 'evA', to_id: 'evB' }
-ok('边任一头藏：这条边判藏', edgeHidden(edge, fg) === true)
+const trace = traceOf(db, AID, 'evA', { forgotten: fg, edges: [{ from_id: 'evB', to_id: 'evA', kind: 'cause', direction: 'forward', pull: 0.9, level: 0, confidence: 0.9, status: 'confirmed', reason: '{}' }] })
+ok('边任一头藏：藏端的边不读', !trace || !(trace.causes || []).length, trace && trace.causes)
 
 const seeds = seedsV2(db, AID, '红烧肉', { nowMs: Date.now(), forgotten: fg })
 ok('读口种子不含藏件', (seeds.items || seeds.rows || []).every((s) => String(s.id || s.event_id) !== 'evB'), seeds)
 
 const line = readLineV2(db, AID, '红烧肉', { nowMs: Date.now(), forgotten: fg })
 ok('读口成句不吐藏件标题', !String(line.text || '').includes('红烧肉多放糖'), line)
+
+db.prepare("INSERT INTO forgotten_turn(memory_id,agent_id,turn_id,at,actor,undone_at,approx) VALUES(?,?,?,?,?,NULL,0)").run('mem_x', AID, 'turn_evB_0', t0, 'user')
+// 事实支撑全藏：memory_item 的 source_turn 被藏 → 进 drop 集合
+db.prepare("INSERT INTO memory_items(id,agent_id,type,text,source,last_decay_at,created_at,source_turn_id,status) VALUES(?,?,?,?,?,?,?,?,?)")
+  .run('mem_x', AID, 'fact', '红烧肉要放糖', 'chat', t0, t0, 'turn_evB_0', 'active')
+const drop = forgottenItemIds(db, AID, [{ id: 'mem_x' }])
+ok('事实支撑全藏：被标 drop', drop.has('mem_x'), [...drop])
 
 T.close()
 done()
