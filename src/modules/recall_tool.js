@@ -423,6 +423,24 @@ function withContext(db, aid, items, n) {
  * 跑一次工具检索。
  * @returns {{query,queries,layers,counts,more,items,truncated,ms}}
  */
+/**
+ * 这一轮主人说的话：按会话取最新一条 user 碎片；认不出会话再退回这个 agent 的最新一条。
+ * 只读。给 mark_fact 核 quote 用（actions 不直接读 fragments，归属在白名单里）。
+ * @returns {{text:string, turn_id:string|null}|null}
+ */
+export function latestUserFragment(db, { sessionId = '', agentId = '' } = {}) {
+  try {
+    if (sessionId) {
+      const r = db.prepare("SELECT id, text, turn_id FROM fragments WHERE session_id=? AND role='user' ORDER BY created_at DESC LIMIT 1").get(String(sessionId))
+      if (r) return r
+    }
+    if (agentId) {
+      return db.prepare("SELECT id, text, turn_id FROM fragments WHERE agent_id=? AND role='user' ORDER BY created_at DESC LIMIT 1").get(String(agentId)) || null
+    }
+  } catch { /* 表未建/字段缺时退回 null，让调用方拒 */ }
+  return null
+}
+
 export async function recallTool(db, aid, args = {}) {
   const t0 = Date.now()
   const plan = planRecall(args)

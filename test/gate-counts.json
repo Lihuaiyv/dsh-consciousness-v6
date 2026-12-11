@@ -523,7 +523,7 @@
     {
       "file": "test/w1-recall-forget.test.mjs",
       "timeoutMs": 60000,
-      "expect": 2
+      "expect": 3
     },
     {
       "file": "test/w1-ledger.test.mjs",
@@ -704,6 +704,186 @@
       "file": "test/diary-forget.test.mjs",
       "timeoutMs": 60000,
       "expect": 3
+    },
+    {
+      "file": "test/w7-fact-candidate.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 45
+    },
+    {
+      "file": "test/w7-material-tag.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 8
+    },
+    {
+      "file": "test/w7-fact-explicit.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 14
+    },
+    {
+      "file": "test/w7-fact-selfmark.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 19
+    },
+    {
+      "file": "test/w7-selfmark-review.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 9
+    },
+    {
+      "file": "test/w7-selfmark-promote.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 9
+    },
+    {
+      "file": "test/w8-fact-quality.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 6
+    },
+    {
+      "file": "test/w8-fact-quality-read.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
+    },
+    {
+      "file": "test/w7-explicit-scan.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
+    },
+    {
+      "file": "test/w7-merge-entity.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 8
+    },
+    {
+      "file": "test/w7-entity-key.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 7
+    },
+    {
+      "file": "test/w7-fact-batch.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
+    },
+    {
+      "file": "test/w7-fact-repair.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
+    },
+    {
+      "file": "test/w7-nightly-step.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 16
+    },
+    {
+      "file": "test/w8-fact-store.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 10
+    },
+    {
+      "file": "test/w8-fact-relate.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 16
+    },
+    {
+      "file": "test/w8-fact-gate.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 22
+    },
+    {
+      "file": "test/w8-fact-read.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 12
+    },
+    {
+      "file": "test/w8-fact-forget.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
+    },
+    {
+      "file": "test/w8-e2e-sim.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 11
+    },
+    {
+      "file": "test/w8-fact-promote.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 16
+    },
+    {
+      "file": "test/w8-fact-inject.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 6
+    },
+    {
+      "file": "test/w8-fact-manifest.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 10
+    },
+    {
+      "file": "test/w8-fact-entity.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 7
+    },
+    {
+      "file": "test/w8-fact-prompt.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 6
+    },
+    {
+      "file": "test/w8-fact-expired.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 7
+    },
+    {
+      "file": "test/w8-fact-terms.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
+    },
+    {
+      "file": "test/w8-fact-touch.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 4
+    },
+    {
+      "file": "test/w8-fact-auto.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 7
+    },
+    {
+      "file": "test/w8-fact-future.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
+    },
+    {
+      "file": "test/w8-fact-e2e-full.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 13
+    },
+    {
+      "file": "test/w8-fact-forget-visible.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 5
+    },
+    {
+      "file": "test/w9-softknife.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 22
+    },
+    {
+      "file": "test/w9-motive-night.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 25
+    },
+    {
+      "file": "test/w10-motive-read.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 18
+    },
+    {
+      "file": "test/w11-motive-core.test.mjs",
+      "timeoutMs": 60000,
+      "expect": 15
     }
   ]
 }

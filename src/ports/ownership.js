@@ -16,12 +16,12 @@ export const WRITES = Object.freeze({
   speak: ['proactive_decisions', 'proactive_stats'],
   expression: [],
   who: [],
-  memory: ['memory_items', 'memory_fts', 'alerts', 'conflicts', 'memory_provenance'],
+  memory: ['memory_items', 'memory_fts', 'alerts', 'conflicts', 'memory_provenance', 'memory_links', 'fact_struct', 'flags'],
   timeline: ['memory_timeline', 'memory_items', 'flags', 'forgotten_turn'],
   // 记忆汇流：只读复用上面各域，自己只写「现场留底 + 这次想起」这四张。
   confluence: ['state_scene', 'scene_archive', 'confluence_log', 'revisit'],
-  layers: ['fragments', 'raw_fts', 'episodes', 'diaries', 'diary_pending', 'fact_fts', 'retrieval_log', 'consolidation_log', 'reflect_cursor', 'affair_rows'],
-  persona: ['persona', 'relations', 'preferences', 'taboos'],
+  layers: ['fragments', 'raw_fts', 'episodes', 'diaries', 'diary_pending', 'fact_fts', 'fact_archive', 'retrieval_log', 'consolidation_log', 'reflect_cursor', 'affair_rows', 'pipeline_runs'],
+  persona: ['persona', 'relations', 'preferences', 'taboos', 'persona_judge', 'persona_probe', 'persona_views', 'thoughts'],
   // 拔河：拉力池和证据账。性格轴的值仍写在 persona 里，不在这里。
   rope: ['axis_rope', 'axis_evidence'],
   selfmod: ['metric_samples', 'persona', 'proposals', 'rule_artifacts', 'rule_versions', 'agent_bindings', 'change_journal', 'inbox_items'],
@@ -29,7 +29,7 @@ export const WRITES = Object.freeze({
   // 业务行只写 plan（source='backfill' / 'backfill-template'）和 affair_rows（kind='backfill' / 'backfill-template'），
   // 另写 events（presence.last_sentence 摘要）与 flags（断点游标）；不改表结构、不删行；
   // 模型走 scripts/lib/exp-call.mjs → /local/exp。脚本不扫 src，故在此登记。
-  motive: ['intent', 'intent_edge', 'plan'],
+  motive: ['intent', 'intent_edge', 'plan', 'motive_trunks', 'motive_branches', 'motive_leaves', 'motive_blocks', 'motive_branch_edges', 'pipeline_runs'],
   // 2026-12-08（W2#2/#3）：切事同时写状态表与轮桥
   cut: ['events_v2', 'event_members', 'event_state', 'turn_bridge'],
   frame: ['frame_shadow', 'frame_edges'],
@@ -40,23 +40,23 @@ export const WRITES = Object.freeze({
   affect: ['affect_baseline', 'affect_episodes', 'affect_events', 'affect_review', 'affect_samples', 'affect_state', 'affect_trigger', 'affect_user_read', 'affect_v3'],
   feel: ['affect_feel'],
   drive: ['action_log', 'action_ports', 'budgets', 'cooldowns', 'drive_state'],
-  relations: ['rel_channel', 'rel_edge', 'rel_evidence', 'rel_habit', 'rel_mention', 'rel_person', 'rel_tier', 'rel_violation', 'rel_extract_queue'],
+  relations: ['rel_channel', 'rel_edge', 'rel_evidence', 'rel_habit', 'rel_mention', 'rel_person', 'rel_tier', 'rel_violation', 'rel_extract_queue', 'rel_event', 'rel_review'],
   sangguan: [
     'claim_edges', 'claim_events', 'claim_evidence', 'claim_kappa', 'claim_llm_cache', 'claim_predictions',
     'claim_proj_claim', 'claim_proj_edge', 'claim_proj_kappa', 'claim_proj_meta', 'claim_proj_nu', 'claim_proj_theta',
     'claim_purge', 'claim_questions', 'claim_summaries', 'persona_claims', 'sangguan_drafts',
   ],
-  writegate: ['entities', 'extract_queue', 'memory_pair_judge'],
+  writegate: ['entities', 'extract_queue', 'memory_pair_judge', 'fact_archive'],
   vectors: ['memory_vec'],
   surfacing: ['surfaced_items'],
   pulse: ['surface_queue'],
   algo: ['algo_bindings'],
-  kernel: ['agent_params'],
+  kernel: ['agent_params', 'heartbeats', 'change_reasons', 'schema_meta'],
   selfhood: [],
   selfread: [],
   poisons: [],
   values: [],
-  actions: ['action_config'],
+  actions: ['action_config', 'research_runs', 'research_seen', 'action_log', 'intent', 'intent_edge', 'plan', 'frame_shadow', 'frame_edges'],
   qq: [],
   views: ['persona_worldview', 'persona_lifeview'],
   search: [],
@@ -68,19 +68,25 @@ export const WRITES = Object.freeze({
   fade: [],
   feltsnap: [],
   ogate: [],
+  // 事实结构层：只挂结构和出处，不写 memory_items。升格进记忆的那两份在 memory 域。
+  factstore: ['fact_struct', 'memory_support'],
   // 听见 / 出声只搬字节；语音基线记一张一人一行的小表（只存滚动平均，不存音频）。
   voice: ['voice_baseline'],
   // 收信认件 / 画板不写库。微信收信写聊天账本；水位走共享 flags，不在这里声明。
   inbox: [],
-  paint: [],
+  paint: ['canvas_doc'],
   wechatinbox: ['chat_turns'],
   // 搬库 / 编排：ops 清库和导入、host 导入导出和接线。它们可以写别的域的表，
   // 但只许在本名单里——不是「想写哪张写哪张」。真正的进一步拆分要等把导入/导出/清库
   // 的代码抽成独立文件，那之前先按整域例外登记。
-  ops: ['memory_items', 'memory_timeline', 'proactive', 'chat_turns', 'fact_fts', 'open_loops', 'raw_fts', 'rule_artifacts', 'condition_state', 'fact_archive', 'memory_links', 'forgotten_turn'],
+  ops: ['memory_items', 'memory_timeline', 'proactive', 'chat_turns', 'fact_fts', 'open_loops', 'raw_fts', 'rule_artifacts', 'condition_state', 'fact_archive', 'memory_links', 'forgotten_turn', 'plan', 'affair_rows'],
   host: ['memory_timeline', 'proactive', 'chat_turns', 'diaries', 'metric_samples', 'proposals', 'relations', 'rule_versions', 'browse_items', 'hot_events', 'open_loops',
     // 2026-12-08（W0#9）：夜间/切事账本
-    'pipeline_runs'],
+    'pipeline_runs',
+    // 2026-12-10（表盘点）：宿主运行时状态。bindings 的写口在 binding.js。
+    'agent_runtime', 'bindings',
+    // 页面接口改情绪快照、复制记忆边。原主人还在，宿主是搬库例外。
+    'affect_state', 'memory_links'],
 })
 
 export const SHARED = Object.freeze([
@@ -106,6 +112,8 @@ export const OWNERSHIP = {
       'event_members',
       // 2026-12-08（竖审 W3V2-02）：轮桥是「件→轮」的权威，忘口按时先读它（只读）
       'turn_bridge',
+      // 2026-12-10（W8-9）：事实的忘口级联要读 support（事实→碎片→轮），只读
+      'memory_support',
     ],
   },
   memory: {
@@ -117,15 +125,19 @@ export const OWNERSHIP = {
       'modules/conflict_ask.js',
       'modules/study.js',
       'algo/recall.js',
+      // 升格和判分写的是记忆本身，不归事实结构层
+      'modules/fact_promote.js', 'modules/fact_read.js', 'modules/judge.js', 'modules/fact_score.js',
     ],
     tables: [
-      'memory_items', 'memory_links', 'memory_fts', 'raw_fts', 'conflicts', 'alerts', 'fragments',
+      'memory_items', 'memory_links', 'memory_fts', 'raw_fts', 'conflicts', 'alerts', 'fragments', 'flags',
       // 署名：这条记忆里的话是谁说的（谁写记忆谁落署名，跟正文同域）
       'memory_provenance',
       // 开案后真的开口问：往主动消息队列里排一条
       'proactive',
       // 只读：召回的关系加成（记忆挂在谁名下、那个人多亲近）
       'rel_evidence', 'rel_person',
+      // 2026-12-10：升格 / 判分只读这些，写的仍是 memory_items / memory_fts
+      'event_members', 'agent_params', 'memory_support', 'events_v2', 'fact_struct', 'entities',
     ],
   },
   loops: {
@@ -186,8 +198,8 @@ export const OWNERSHIP = {
   actions: {
     // 发信：三路通道的配置和出口。只写自己的 action_config；action_ports 只读（看开关）。
     // voice.js 是语音两个零件的壳：只折配置、递字节，不实现转码和合成。
-    files: ['modules/actions/channels.js', 'modules/actions/voice.js'],
-    tables: ['action_config', 'action_ports'],
+    files: ['modules/actions/channels.js', 'modules/actions/voice.js', 'modules/actions/research.js', 'modules/actions/index.js'],
+    tables: ['action_config', 'action_ports', 'action_log', 'intent', 'intent_edge', 'plan', 'frame_shadow', 'frame_edges'],
   },
   inbox: {
     // 收信·认件：只认平台递进来的事件，不碰库。
@@ -213,7 +225,8 @@ export const OWNERSHIP = {
   wechatinbox: {
     // 微信收信：只读本地库，把新消息记进聊天账本；水位存 flags（键带域前缀）。
     // 原文层不在这里写——交给 archive.appendTurn，一句话只记一次。
-    files: ['modules/wechat_inbox.js'],
+    // turn_write.js 是各通道共用的两行账，写的还是这张 chat_turns，不另开写手。
+    files: ['modules/wechat_inbox.js', 'modules/turn_write.js'],
     tables: ['chat_turns', 'flags'],
   },
   qq: {
@@ -274,6 +287,11 @@ export const OWNERSHIP = {
     files: ['modules/owner_gate.js'],
     tables: ['flags', 'events'],
   },
+  factstore: {
+    // 事实结构层：结构和出处。不写 memory_items。
+    files: ['modules/fact_store.js'],
+    tables: ['fact_struct', 'memory_support'],
+  },
   algo: {
     files: [
       'algo/active.js', 'algo/registry.js', 'algo/index.js',
@@ -283,7 +301,7 @@ export const OWNERSHIP = {
     tables: ['algo_bindings'],
   },
   persona: {
-    files: ['modules/persona.js', 'modules/traits.js'],
+    files: ['modules/persona.js', 'modules/traits.js', 'modules/persona_judge.js', 'modules/persona_probe.js', 'modules/selfview.js', 'modules/thoughts.js'],
     // chat_turns / axis_rope：traits 只读（说话样本、绳索投影），不写
     tables: ['persona', 'changes', 'preferences', 'taboos', 'relations', 'chat_turns', 'axis_rope'],
   },
@@ -297,7 +315,7 @@ export const OWNERSHIP = {
     // 人物账本：rel_event 是主数据，其余都是可重放投影。
     // 名单里的 relations（旧表）只读，用于一次性迁移；v2 不写它。
     // reldyn / desensitize 是纯函数（不碰表），登记在这里让界桩扫得到零件文件。
-    files: ['modules/relations.js', 'modules/relations_extract.js', 'algo/reldyn.js', 'algo/desensitize.js'],
+    files: ['modules/relations.js', 'modules/relations_extract.js', 'algo/reldyn.js', 'algo/desensitize.js', 'modules/name_stop.js'],
     tables: [
       'rel_event', 'rel_tier', 'rel_person', 'rel_edge', 'rel_mention', 'rel_evidence',
       'rel_channel', 'rel_extract_queue', 'rel_review', 'rel_habit', 'rel_violation',
@@ -360,26 +378,31 @@ export const OWNERSHIP = {
   },
   hotlib: {
     // 冷热库：旧切事写入、批量断点、忽然想起、漂、候选池。新事件库不在这五个文件里。
-    files: ['modules/event_write.js', 'modules/event_split.js', 'modules/event_recall.js', 'modules/event_drift.js', 'modules/candidate_pool.js'],
+    files: ['modules/event_write.js', 'modules/event_split.js', 'modules/event_recall.js', 'modules/event_drift.js', 'modules/candidate_pool.js', 'modules/read_port.js'],
     tables: ['cold_events', 'hot_events', 'fragments', 'chat_turns', 'affect_state', 'affect_v3', 'surface_queue', 'events'],
   },
   causal: {
     // 判边：旧底图（冷热库上的边）+ 新库上的候选和判边。只加边，不合并事件。
     // 2026-12-07：event_causal_link = 因果库写（件间 level 0 + 件内 level −1），event_causal_read = 读（种子 / 走边 / 一句线 / trace）。
-    files: ['modules/event_causal.js', 'modules/event_causal_v2.js', 'modules/event_candidate_v2.js', 'modules/event_causal_link.js', 'modules/event_causal_read.js'],
+    files: ['modules/event_causal.js', 'modules/event_causal_v2.js', 'modules/event_candidate_v2.js', 'modules/event_causal_link.js', 'modules/event_causal_read.js', 'modules/event_digest.js', 'modules/causal_hints.js'],
     tables: ['event_edges', 'events', 'hot_events', 'cold_events', 'events_v2', 'event_members', 'fragments', 'flags',
       // 2026-12-08（竖审 W3V2-02）：种子读 event_state 的状态（只读）
-      'event_state'],
+      'event_state',
+      // 2026-12-10：事卡、加料只读这两张，不写
+      'affair_rows', 'affect_feel'],
   },
   v4: {
     // 判断层：三递质的公式、这一轮的判断、链的账、现在的读口。旧的情绪动力（parts/affect）不在这里。
     files: [
       'modules/affect_v4_shadow.js', 'modules/affect_chain.js', 'modules/affect_live.js',
       'algo/affect_v4.js', 'algo/sphere.js', 'algo/lexicon_v4.js', 'algo/grid_pick.js',
+      'modules/affair_link.js',
     ],
     tables: ['affect_v4_shadow', 'affair_rows', 'chain_runs', 'chain_steps', 'events', 'flags', 'chat_turns', 'affect_v3',
       // 2026-12-08：新事行要指回当天的件（只读 events_v2）
-      'events_v2'],
+      'events_v2',
+      // 2026-12-10：事行回填只读碎片和件成员，写的仍是 affair_rows 上的 event_id
+      'fragments', 'event_members'],
   },
   frame: {
     // 帧是一件：旧的四道工序（frame.js 及 store/line/chain/compute）和后来的找核写读（frame_shadow / frame_read / chain.js）。
@@ -391,19 +414,25 @@ export const OWNERSHIP = {
   },
   cut: {
     // 现行切事：v4 判缝出件，v2 写入 events_v2。不写冻结的冷热库。
-    files: ['modules/event_cut_v4.js', 'modules/event_split_v2.js'],
+    files: ['modules/event_cut_v4.js', 'modules/event_split_v2.js', 'modules/feel_link.js'],
     tables: ['events_v2', 'event_members', 'fragments', 'affect_v4_shadow',
       // 2026-12-08（W2#2/#3）：切事同时写状态表与轮桥
-      'event_state', 'turn_bridge'],
+      'event_state', 'turn_bridge',
+      // 2026-12-10：贴 feel 只读感受表，写的仍是 events_v2.feel_id
+      'affect_feel'],
   },
   motive: {
     // 动机库：计划稿在 plan，落下去的句子在 intent，父子在 intent_edge。向量表 intent_vec 由 intent_vec.js 自己建。
+    // 2026-12-11（W9）：夜间动机步写 motive_blocks / motive_leaves / motive_branches，并把跑账落 pipeline_runs。
     files: [
       'modules/intent.js', 'modules/intent_branch.js', 'modules/intent_bucket.js', 'modules/intent_causal_judge.js',
       'modules/intent_gap.js', 'modules/intent_judge.js', 'modules/intent_tier.js', 'modules/intent_vec.js',
-      'modules/motivation.js',
+      'modules/motivation.js', 'modules/motive_tree.js', 'modules/motive_night.js', 'modules/switch_read.js',
     ],
-    tables: ['intent', 'intent_edge', 'plan', 'intent_vec', 'events', 'flags', 'agent_params', 'chat_turns'],
+    tables: ['intent', 'intent_edge', 'plan', 'intent_vec', 'events', 'flags', 'agent_params', 'chat_turns',
+      'motive_trunks', 'motive_branches', 'motive_leaves', 'motive_blocks', 'pipeline_runs',
+      // W9 夜间动机步只读：事件与关系行（算块的料）
+      'affair_rows'],
   },
   selfmod: {
     files: ['modules/selfmod.js', 'modules/selfmod_store.js', 'modules/artifacts.js', 'modules/metrics.js'],
@@ -415,7 +444,7 @@ export const OWNERSHIP = {
     ],
   },
   ops: {
-    files: ['modules/ops.js', 'modules/chat.js', 'modules/edges.js', 'modules/qq_push.js'],
+    files: ['modules/ops.js', 'modules/chat.js', 'modules/edges.js', 'modules/qq_push.js', 'modules/backfill_marks.js'],
     // 编排层：只通过 ports 读外域；自身可写 chat/绑定/指标快照，以及 purge 时的级联清理
     tables: [
       'chat_turns', 'bindings', 'flags', 'metric_snapshots', 'metric_samples', 'condition_state',
@@ -432,7 +461,7 @@ export const OWNERSHIP = {
     ],
   },
   kernel: {
-    files: ['kernel.js'],
+    files: ['kernel.js', 'modules/heartbeat.js'],
     tables: [...SHARED, 'changes', 'agent_params', 'flags'], // setParam 写 changes + agent_params
   },
   layers: {
@@ -449,6 +478,8 @@ export const OWNERSHIP = {
       'event_members', 'forgotten_turn',
       // 累计重要性 → 反思的游标（consolidate.js 读写）
       'reflect_cursor',
+      // 2026-12-10（W7）：事实候选影子步在 nightly 里记账（step='fact-candidate'）
+      'pipeline_runs',
       // 只读：写日记时快照状态、仓库统计体量、注入用量
       'persona', 'drive_state', 'relations', 'preferences', 'taboos', 'metric_samples', 'conflicts',
       // 只读：日记要写那天的心情，从情绪三张表取（affect_feel 是 feel 快照）
@@ -504,11 +535,12 @@ export const OWNERSHIP = {
     ],
   },
   host: {
-    // api.js / index.js / db.js 不直接写业务 SQL；features / eval 编排聚合
+    // 页面接口和只记一条流水的小模块。业务表的原主人还在，这里是接线。
     files: [
-      'features.js', 'modules/eval.js', 'modules/proxies.js', 'modules/browse.js', 'push.js',
+      'api.js', 'features.js', 'modules/eval.js', 'modules/proxies.js', 'modules/browse.js', 'push.js',
       'modules/heartnote.js', 'modules/selfnote.js', 'host/workers.js', 'host/session_agents.js',
-      'voice_service.js',
+      'voice_service.js', 'modules/binding.js',
+      'modules/mindstate.js', 'modules/quote_echo.js', 'modules/quote_pin.js', 'modules/sayonce.js', 'modules/speech_judge.js',
     ],
     tables: [
       'changes', 'rule_versions', 'metric_samples', 'conflicts', 'proposals',
@@ -538,6 +570,22 @@ export const OWNERSHIP = {
   },
 }
 
+// 2026-12-10（表盘点）：把「有数据但没登记」的表补到各域的表名单（写名单已在 WRITES 里）。
+// FTS 阴影表（*_fts_config/content/data/docsize/idx）由 fts5 自建，不登记。
+for (const [domain, list] of Object.entries({
+  persona: ['persona_judge', 'persona_probe', 'persona_views', 'thoughts', 'axis_evidence', 'persona_claims', 'memory_items'],
+  motive: ['motive_trunks', 'motive_branches', 'motive_leaves', 'motive_blocks', 'motive_branch_edges', 'pipeline_runs', 'affair_rows'],
+  ops: ['plan', 'affair_rows'],
+  kernel: ['heartbeats', 'change_reasons', 'schema_meta'],
+  actions: ['research_runs', 'research_seen'],
+  paint: ['canvas_doc'],
+  host: ['agent_runtime', 'schema_meta', 'heartbeats', 'consolidation_log'],
+})) {
+  const d = OWNERSHIP[domain]
+  if (!d) continue
+  d.tables = [...new Set([...(d.tables || []), ...list])]
+}
+
 /**
  * 搬库域：它们写别的域的表是清库 / 导入导出，不算业务写权。
  * 判定规则：一张表的写手里，最多一个业务域，其余都必须是搬库域，或者整张表进 WRITE_SPLIT。
@@ -551,8 +599,22 @@ export const MAINTENANCE = Object.freeze(['ops', 'host'])
  */
 export const WRITE_SPLIT = Object.freeze({
   memory_items: ['memory', 'timeline'],
+  // pipeline_runs：各步只写自己那一步的跑账（motive 夜间步 / layers 夜巡 / host 导入导出），按行分写不抢同一行。
+  pipeline_runs: ['motive', 'layers', 'host'],
+  // fact_struct：factstore 写结构/出处，memory（fact_score）只写 quality/quality_features，按列分写。
+  fact_struct: ['factstore', 'memory'],
   // affair_rows：v4 写「这一轮的情绪账」，layers 写「夜里整理的那次收身」，按行分写不抢同一行。
   affair_rows: ['v4', 'layers'],
+  // action_log：驱力记自己的行动；研究跑完也记一笔，不是同一类行。
+  action_log: ['drive', 'actions'],
+  // 动作总调度会落动机、计划和帧。原主人还在，调度是另一路写手。
+  intent: ['motive', 'actions'],
+  intent_edge: ['motive', 'actions'],
+  plan: ['motive', 'actions'],
+  frame_shadow: ['frame', 'actions'],
+  frame_edges: ['frame', 'actions'],
+  // 事实底档：归档写留底，写入闸过线时也留一份。
+  fact_archive: ['layers', 'writegate'],
   // persona：人格模块写整行；selfmod 回滚时只按 changes.before 写回 style.* 那几个键。
   persona: ['persona', 'selfmod'],
   // affect_v3 不再分写：情绪动力是唯一写手；自我回读改走它的公开写口 writeFastOnly。

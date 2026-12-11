@@ -159,7 +159,7 @@ const counts = (aid) => ({
 // ---------------- 8 原话带路径 / 凭据 ----------------
 {
   const aid = mkAgent('技术噪音')
-  insEv(aid, T0, 'C:\\Users\\ygys1\\Desktop\\ds\\token.txt 里的那个 key', 'calm', 0)
+  insEv(aid, T0, 'C:\\Users\\ygys1\\Desktop\\ds\\token.txt 里的那个 key', 'calm', 0) // check-paths:allow 夹具，测的是这句话里的路径不被当成记忆
   insSm(aid, T0 + 1, 'calm', 0.4, SLOW)
   const s = feltSnapshot(db, aid, { at: T0 + 60000 })
   check('技术噪音：原话不出现', !!s && !s.line.includes('token'), s && s.line)

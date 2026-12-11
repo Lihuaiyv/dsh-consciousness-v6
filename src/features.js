@@ -1538,6 +1538,9 @@ function qqNarrativeAfterTurn(db, aid, conv) {
 }
 
 async function qqBatchExtract(db, aid, conv, text, turnSeed) {
+  // 2026-12-10（D-M13 后门）：这条直写 addMemory 的路也必须受 memory.legacy.fact 管。
+  // 不 on 就直接返回，不缓冲、不抽、不写——和 ingest 那条短路一个开关。
+  try { if (String(getParam(db, aid, 'memory.legacy.fact') || 'off') !== 'on') return null } catch { return null }
   const key = aid + ':' + conv
   const buf = qqExtractBuf.get(key) || []
   buf.push(String(text || ''))

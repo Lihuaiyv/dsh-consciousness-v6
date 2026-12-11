@@ -20,7 +20,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const CODE_DIRS = ['src', 'scripts', 'test']
 const ROOT_ENTRIES = ['index.js', 'client.js', 'package.json']
 const EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.py', '.ps1', '.json'])
-const ABS = /(?:[A-Za-z]:[\\/](?:Users|deepseek))|(?:\/Users\/[A-Za-z0-9._-]+)/i
+// `[\\/]+` 要吃掉源码里写成 `D:\\deepseek` 的那两个反斜杠。只吃一个的话，闸会把写死的路径放过去。
+const ABS = /(?:[A-Za-z]:[\\/]+(?:Users|deepseek))|(?:\/Users\/[A-Za-z0-9._-]+)/i
 
 function listed() {
   const out = new Set()

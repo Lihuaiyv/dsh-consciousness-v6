@@ -190,7 +190,7 @@
       'memory.decay.lambda': ['衰减速度', '旧事沉得多快；由记忆页那四个旋钮直管，这里只作兜底名。'],
       'memory.recall.floor': ['遗忘阈值', '沉到多低就不再提；由记忆页那四个旋钮直管。'],
       'memory.inject.budget': ['每轮注入预算', '每轮带多少 token 的记忆进对话；由记忆页那四个旋钮直管。'],
-      'memory.auto': ['自动记忆', '聊完自动抽事实 / 偏好；由记忆页那四个旋钮直管。'],
+      'memory.auto': ['自动抽取', '关 = 抽取队列先停着。开 = 队列会跑；旧事实路关着时，跑了也不写进记忆。新事实不走这里。'],
       'memory.recall.weights.relation': ['关系权重', '记忆挂在熟人 / 主人名下时，召回多算多少；0 = 完全不看关系（默认 0.10）。'],
       'memory.inject.pool': ['候选池', '每轮先取多少条候选再打分（默认 50，10–200）；调小省算力。'],
       'memory.decay.formula': ['衰减公式', '旧事往抽屉里沉的速度用哪一版；一般不动。'],
@@ -215,6 +215,33 @@
       'mind.review.min_turns': ['欠多少条', '上次整理之后又攒够这么多条原始对话才值得提（默认 20）。'],
       'mind.review.cooldown_hours': ['提醒冷却', '同一句提醒最多隔这么多小时再说一次（默认 6）。'],
       'gate.guest.enable': ['认人硬闸', '客人的会话里不许翻主人的记忆（memory_search 直接拒，群聊一律拒）；关 = 不拦，排查用。'],
+      'motive.four': ['动机夜间', '关 = 夜里不切块。影子 = 写进动机库，不进聊天。开 = 同样写库；进不进聊天看下一项。没改过时，认库里已经写上的那一档。'],
+      'motive.four.read': ['动机进聊天', '关 = 提示词里没有「这一阵」。开 = 这句话点到某根枝，或夜里新长/收了一根，才出一次。同一根枝一天只出一次。'],
+      'motive.read.twoLine': ['动机两行', '关 = 一行。开 = 拆成「现在」和「往上」两行。往上只走一跳。'],
+      'motive.anchor.check': ['叶子锚', '关 = 不查，照写。影子 = 对不上当天的事也照写，账上记条数。开 = 对不上的叶子不写。'],
+      'memory.facts.v2': ['事实进聊天', '关 = 事实库不进提示词。开 = 进。夜里把自标写进库，不靠这一项。'],
+      'memory.facts.selfmark': ['自己标事实', '关 = 聊天里不能标。先记账 = 白天只记账，每天最多 2 条。写不写进库看「夜里写入」。'],
+      'memory.facts.selfmark.promote': ['夜里写入', '关 = 不写进事实库。试跑 = 只把计划记下来。开 = 夜里把判成留下的写进事实库。写进去也不等于聊天里会提。'],
+      'memory.facts.explicit': ['扫记住', '关 = 不扫「记住…」这种原话。开 = 夜里零模型扫描。真人样本没过，保持关。'],
+      'memory.facts.candidate.shadow': ['模型抽事实', '关 = 夜里不用模型抽事实。开 = 抽，只落候选，不直接进库。自动抽取没过，保持关。'],
+      'memory.facts.quality.read': ['事实排序', '关 = 按旧顺序。影子 = 只记下按分会选谁，顺序不变。开 = 按「像事实」分从高到低，低于下限的不进。'],
+      'memory.facts.touch': ['事实命中计数', '关 = 注入时不记次数。开 = 被注入记一次，不改内容。'],
+      'memory.facts.candidate.samples': ['抽几遍', '同一批材料让模型抽几次再投票。只在「模型抽事实」开着时有用。'],
+      'memory.facts.candidate.daily_max': ['每天最多抽几条', '候选一天的上限。只在「模型抽事实」开着时有用。'],
+      'memory.facts.candidate.maxchars': ['抽取材料字数', '一夜送给模型的原话上限。只在「模型抽事实」开着时有用。'],
+      'memory.facts.candidate.retain_days': ['候选留几天', '候选账保留天数，过期删账，不删已经写进库的事实。'],
+      'memory.facts.selfmark.retain_days': ['自标账留几天', '白天标下的账和夜里的判定账保留几天。过期删账，不删已经写进库的事实。'],
+      'memory.facts.quality.min': ['事实分下限', '「事实排序」开着时，低于这分的不进提示词。'],
+      'memory.facts.time.approx_max': ['时间含糊上限', '事实里时间有多含糊还允许留下。高于这个数就当太虚。'],
+      'memory.facts.auto': ['自动改状态', '只认 supersede 或 refine，逗号分隔。conflict 永远不自动改。'],
+      'memory.legacy.fact': ['旧事实路', '关 = 每轮不再把原话抽进旧记忆条。现在关着。上面的自动抽取开着也不会走通这条路。'],
+      'memory.judge.enable': ['事实对质', '只有开才会判两条事实谁取代谁。关和影子都不判。'],
+      'memory.judge.mode': ['对质形态', 'pair = 四档配对。pick = 从候选里指出被否定的那条。总闸关着时这一项不跑。'],
+      'memory.judge.gate': ['对质是否改记忆', '关 = 不判。影子 = 只记账，不改记忆。开 = 才允许取代。还要总闸开着。'],
+      'memory.judge.nightly': ['夜里对质', '开 = 夜里可以批量判。总闸关着时这一项不跑。'],
+      'memory.judge.daily_max': ['每天最多判几对', '对质一天的上限。总闸关着时不消耗。'],
+      'memory.judge.timeout_ms': ['对质超时', '判不出来就退回现状，不卡住写入。单位毫秒。'],
+      'memory.judge.min_interval_ms': ['对质间隔', '两次模型调用至少隔这么久，免得把模型打满。单位毫秒。'],
     }
 
     /** 璁板繂椤靛崱鐗囩殑鍥涗釜鏃嬮挳锛氱敱 MemorySettingsCard 鐩寸锛屽垎缁勯噷鍙敤鏉ャ€屽埆閲嶅鍒楄繘鍏朵粬銆?*/
@@ -225,6 +252,16 @@
       {
         key: 'memory', tab: '记忆', title: '记忆设置',
         keys: ['memory.decay.lambda', 'memory.recall.floor', 'memory.inject.budget', 'memory.auto', 'memory.recall.weights.relation', 'memory.inject.pool', 'memory.decay.formula', 'memory.recall.formula', 'memory.retrieve.formula'],
+      },
+      {
+        key: 'libraries', tab: '库', title: '事实和动机',
+        desc: '保存后按字面生效。这个代理没改过的，认库里已经写上的那一档。点「恢复默认」会写成目录默认：动机夜间变成关，不再沿用旧档。多父还没接线，这里不放。',
+        keys: [
+          'motive.four', 'motive.four.read', 'motive.read.twoLine', 'motive.anchor.check',
+          'memory.facts.v2', 'memory.facts.selfmark', 'memory.facts.selfmark.promote',
+          'memory.facts.explicit', 'memory.facts.candidate.shadow', 'memory.facts.quality.read',
+          'memory.judge.enable',
+        ],
       },
       {
         key: 'mind', tab: '心里', title: '心里的话',
@@ -238,15 +275,15 @@
       },
       {
         key: 'affect', tab: '情绪', title: '情绪设置',
-        keys: ['persona.learn_rate', 'persona.axes.mode', 'persona.worldview.nightly', 'persona.lifeview.nightly'],
-      },
-      {
-        key: 'drive', tab: '驱力', title: '驱力设置',
         keys: ['affect.decay', 'affect.mapping', 'affect.dynamics.formula'],
       },
       {
-        key: 'persona', tab: '鱼格', title: '鱼格设置',
+        key: 'drive', tab: '驱力', title: '驱力设置',
         keys: ['drive.deficit.formula'],
+      },
+      {
+        key: 'persona', tab: '鱼格', title: '鱼格设置',
+        keys: ['persona.learn_rate', 'persona.axes.mode', 'persona.worldview.nightly', 'persona.lifeview.nightly'],
       },
     ]
 
@@ -345,6 +382,19 @@
       // 认人硬闸：一个开关，默认开。关掉就退回「谁调都能翻」。
       gate: [
         { key: 'gate.guest.enable', kind: 'choice', def: 'on', choices: [['off', '关'], ['on', '开']] },
+      ],
+      libraries: [
+        { key: 'motive.four', kind: 'choice', def: 'off', choices: [['off', '关'], ['shadow', '影子'], ['on', '开']] },
+        { key: 'motive.four.read', kind: 'choice', def: 'off', choices: [['off', '关'], ['on', '开']] },
+        { key: 'motive.read.twoLine', kind: 'choice', def: 'off', choices: [['off', '关'], ['on', '开']] },
+        { key: 'motive.anchor.check', kind: 'choice', def: 'shadow', choices: [['off', '关'], ['shadow', '影子'], ['on', '开']] },
+        { key: 'memory.facts.v2', kind: 'choice', def: 'off', choices: [['off', '关'], ['on', '开']] },
+        { key: 'memory.facts.selfmark', kind: 'choice', def: 'shadow', choices: [['off', '关'], ['shadow', '先记账']] },
+        { key: 'memory.facts.selfmark.promote', kind: 'choice', def: 'on', choices: [['off', '关'], ['dry', '试跑'], ['on', '开']] },
+        { key: 'memory.facts.explicit', kind: 'choice', def: 'off', choices: [['off', '关'], ['on', '开']] },
+        { key: 'memory.facts.candidate.shadow', kind: 'choice', def: 'off', choices: [['off', '关'], ['on', '开']] },
+        { key: 'memory.facts.quality.read', kind: 'choice', def: 'shadow', choices: [['off', '关'], ['shadow', '影子'], ['on', '开']] },
+        { key: 'memory.judge.enable', kind: 'choice', def: 'off', choices: [['off', '关'], ['shadow', '影子'], ['on', '开']] },
       ],
       // 椹卞姏娌℃湁鏃嬮挳锛氫簲鏉″熀绾跨敱 deficit@v2 浠庣粡鍘嗛噷鑷繁闀匡紙瑙?DriveBaselineCard锛?''
               }

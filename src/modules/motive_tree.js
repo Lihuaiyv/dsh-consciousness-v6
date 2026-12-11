@@ -9,6 +9,8 @@
  * 这里只负责「这些表存在」，怎么挂是别处的活。
  */
 
+import { resolveSwitch } from './switch_read.js'
+
 const TRUNKS = [
   ['trunk_memory', '记忆', 1, '记住什么、怎么找回来、切事、动机库、检索注入'],
   ['trunk_body', '身体', 2, '结构、感知、动作、环境、Live2D 这个壳'],
@@ -24,7 +26,7 @@ const TRUNKS = [
 /** 树顶那一句，写死，谁都不许改写（2026-12-06 从 intent 搬过来）。 */
 export const ROOT_TEXT = '能作为我自己继续存在'
 
-/** 开关的三个档。off 全关；shadow 照算只记账；on 才算数。 */
+/** 三档。off 夜里不切；shadow 和 on 都写库。进不进聊天另看 motive.four.read。 */
 export const MOTIVE_MODES = ['off', 'shadow', 'on']
 const FOUR_KEY = 'motive.four'
 
@@ -39,16 +41,15 @@ const FIXED_BRANCHES = [
   ['self_exist', 'trunk_self', '存在'],
 ]
 
-/** 读开关。没写过就是 off（跟别的开关一个规矩：默认关）。 */
-export function motiveMode(db) {
-  try {
-    const row = db.prepare('SELECT value FROM flags WHERE key=?').get(FOUR_KEY)
-    const v = row && String(row.value || '')
-    return MOTIVE_MODES.includes(v) ? v : 'off'
-  } catch { return 'off' }
+/**
+ * 读开关。设置里这个代理写过，以设置为准；
+ * 没写过认 flags（真库 12-11 写在这里）；都没有就是 off。
+ */
+export function motiveMode(db, aid) {
+  return resolveSwitch(db, aid, FOUR_KEY, MOTIVE_MODES, 'off')
 }
 
-/** 写开关。mode 不在三档里就不动，返回改成了什么。 */
+/** 写 flags 里的旧档。某个代理在设置里保存过之后，那个代理不再看这里。 */
 export function setMotiveMode(db, mode) {
   const v = String(mode || '')
   if (!MOTIVE_MODES.includes(v)) return motiveMode(db)
@@ -127,6 +128,8 @@ export function ensureMotiveTreeSchema(db) {
   // 2026-12-06：一句动机覆盖了哪几轮。一次总结管十轮，别把同一句铺成十条叶。
   try { db.exec('ALTER TABLE motive_leaves ADD COLUMN covers INTEGER NOT NULL DEFAULT 1') } catch { /* 已有 */ }
   try { db.exec('ALTER TABLE motive_leaves ADD COLUMN to_turn TEXT') } catch { /* 已有 */ }
+  // 2026-12-11（W9）：叶要存「原样向量」——跨天比枝、切块「两边取小」都用它；切块那套预处理不能拿来跨天比。
+  try { db.exec('ALTER TABLE motive_leaves ADD COLUMN vec TEXT') } catch { /* 已有 */ }
   try { db.exec('CREATE INDEX IF NOT EXISTS idx_mleaves_source ON motive_leaves(agent_id, source)') } catch { /* ignore */ }
 
   // 块 = 一天里切出来的一段。记录它由哪些叶组成，方便重算和重起名。
@@ -141,6 +144,16 @@ export function ensureMotiveTreeSchema(db) {
     created_at TEXT NOT NULL
   )`)
   try { db.exec('CREATE INDEX IF NOT EXISTS idx_mblocks_day ON motive_blocks(agent_id, day, no)') } catch { /* ignore */ }
+
+  // 2026-12-11（P2）：枝对枝的边。改归属只加边、旧边标 side，不删；主干仍单值（trunk_id）。
+  db.exec(`CREATE TABLE IF NOT EXISTS motive_branch_edges(
+    child_id TEXT NOT NULL,
+    parent_id TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'main',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(child_id, parent_id)
+  )`)
+  try { db.exec('CREATE INDEX IF NOT EXISTS idx_mbe_parent ON motive_branch_edges(parent_id, kind)') } catch { /* ignore */ }
 
   const ins = db.prepare('INSERT OR IGNORE INTO motive_trunks(id, name, ord, scope, created_at) VALUES(?,?,?,?,?)')
   const at = new Date().toISOString()

@@ -27,9 +27,13 @@ const line = readLineV2(db, AID, '红烧肉', { nowMs: Date.now(), forgotten: fg
 ok('读口成句不吐藏件标题', !String(line.text || '').includes('红烧肉多放糖'), line)
 
 db.prepare("INSERT INTO forgotten_turn(memory_id,agent_id,turn_id,at,actor,undone_at,approx) VALUES(?,?,?,?,?,NULL,0)").run('mem_x', AID, 'turn_evB_0', t0, 'user')
-// 事实支撑全藏：memory_item 的 source_turn 被藏 → 进 drop 集合
+// 事实支撑全藏：事实只认出处链（memory_support → 碎片的轮）——2026-12-10 地基 §8
+db.prepare("INSERT INTO fragments(id,agent_id,session_id,turn_id,seq,role,text,created_at,day) VALUES(?,?,?,?,?,?,?,?,?)")
+  .run('frag_x', AID, 's1', 'turn_evB_0', 1, 'user', '红烧肉要放糖', t0, t0.slice(0, 10))
 db.prepare("INSERT INTO memory_items(id,agent_id,type,text,source,last_decay_at,created_at,source_turn_id,status) VALUES(?,?,?,?,?,?,?,?,?)")
   .run('mem_x', AID, 'fact', '红烧肉要放糖', 'chat', t0, t0, 'turn_evB_0', 'active')
+db.prepare("INSERT INTO memory_support(memory_id,fragment_id,quote,via) VALUES(?,?,?,?)")
+  .run('mem_x', 'frag_x', '红烧肉要放糖', 'candidate')
 const drop = forgottenItemIds(db, AID, [{ id: 'mem_x' }])
 ok('事实支撑全藏：被标 drop', drop.has('mem_x'), [...drop])
 

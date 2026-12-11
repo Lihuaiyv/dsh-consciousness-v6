@@ -15,6 +15,12 @@ import { home, dbPath, repoRoot } from '../src/paths.js'
 const asJson = process.argv.includes('--json')
 const R = repoRoot()
 const H = home()
+const RT = path.resolve(R, '..', 'runtime')
+// 和导出同一条落点：runtime 里有这个目录就量它，没有才回家目录。
+const dataPath = (n) => {
+  const rt = path.join(RT, n)
+  return fs.existsSync(rt) ? rt : path.join(H, n)
+}
 const rows = []
 const add = (level, name, detail) => rows.push({ level, name, detail })
 const ok = (name, detail = '') => add('ok', name, detail)
@@ -160,11 +166,12 @@ function dirSize(dir, skip = SKIP) {
 }
 const parts = [
   ['仓库', R],
-  ['consciousness', path.join(H, 'consciousness')],
+  ['consciousness', dataPath('consciousness')],
   ['sessions', path.join(H, 'sessions')],
   ['attachments', path.join(H, 'attachments')],
-  ['qq-bridge', path.join(H, 'qq-bridge')],
-  ['storages', path.join(H, 'storages')],
+  ['qq-bridge', dataPath('qq-bridge')],
+  ['qq-stickers', dataPath('qq-stickers')],
+  ['storages', dataPath('storages')],
 ]
 const sizes = parts.map(([k, p]) => [k, dirSize(p)])
 const totalMB = sizes.reduce((s, [, b]) => s + b, 0) / 1024 / 1024

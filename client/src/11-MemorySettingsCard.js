@@ -34,7 +34,7 @@
           await put('memory.auto', !!vals.auto)
           setMsg(word + '：衰减 ' + Number(vals.lambda).toFixed(3) + '（' + speedWord(Number(vals.lambda)) + '）'
             + ' · 遗忘阈值 ' + (Number(vals.floor) > 0 ? Number(vals.floor).toFixed(2) : '不设门槛')
-            + ' · 自动记忆 ' + (vals.auto ? '开' : '关')
+            + ' · 自动抽取 ' + (vals.auto ? '开' : '关')
             + ' · 每轮注入 ' + Math.round(Number(vals.budget)) + ' token')
           setF(null)
           if (onSaved) onSaved()
@@ -42,7 +42,7 @@
       }
       const save = () => writeSettings(v, '已保存')
       const reset = () => {
-        if (!window.confirm('四个旋钮都恢复默认？\n衰减 0.02 · 不设遗忘门槛 · 自动记忆开 · 每轮注入 800 token')) return
+        if (!window.confirm('四个旋钮都恢复默认？\n衰减 0.02 · 不设遗忘门槛 · 自动抽取开 · 每轮注入 800 token')) return
         writeSettings(DEFAULTS, '已恢复默认')
       }
       const days = daysToForget(v.lambda, v.floor)
@@ -67,9 +67,9 @@
           }),
           h('span', { className: 'dshc-mono', style: { width: 112, textAlign: 'right' } },
             Number(v.floor) > 0 ? Number(v.floor).toFixed(2) + (days ? ' · 约 ' + days + ' 天' : '') : '不设门槛')),
-        h(Row, { label: '自动记忆' },
+        h(Row, { label: '自动抽取' },
           h('input', { type: 'checkbox', checked: !!v.auto, onChange: (e) => setF({ ...v, auto: e.target.checked }) }),
-          h('span', { className: 'dshc-sub' }, v.auto ? '每轮自动抽事实 / 偏好' : '只记你手动塞的')),
+          h('span', { className: 'dshc-sub' }, v.auto ? '队列会跑；旧事实路关着，不会写成记忆' : '抽取队列先停着')),
         h(Row, { label: '每轮注入预算' },
           h('input', {
             type: 'range', min: 200, max: 2000, step: 50, value: v.budget,
@@ -83,12 +83,12 @@
             display: 'flex', flexDirection: 'column', gap: 7,
           },
         },
-          hintRow('敏感度', '同一件事在它心里有多响、多小的才算事、坏情绪多久散，都由这一个数决定；你挑的值不会再自己漂。'),
+          hintRow('衰减速度', '旧事沉得多快。慢 = 很久还能想起来；很快 = 几天就沉下去。你定的数不会自己漂。'),
           hintRow('遗忘阈值', Number(v.floor) > 0
-            ? ('也管「长期 · 抽屉」：沉到 ' + Number(v.floor).toFixed(2) + ' 以下的，聊天里就不提了' + (days ? '（约 ' + days + ' 天到）' : '') + '。不删，列表里还在，调回来又能想起。')
-            : '0 = 现在这样，旧事都还翻得出来。调高只会让旧事聊天里不提，不会删。'),
-          hintRow('自动记忆', v.auto ? '开 = 聊完它自己记。' : '关 = 只记你手动塞的，聊天内容不自动变记忆。'),
-          hintRow('情绪衰减', '说完一轮之后，情绪往平静回落多少；拖到 0 就是不回落。')),
+            ? ('沉到 ' + Number(v.floor).toFixed(2) + ' 以下的，聊天里就不提了' + (days ? '（约 ' + days + ' 天到）' : '') + '。不删，列表里还在，调回来又能想起。')
+            : '0 = 旧事都还翻得出来。调高只会让旧事聊天里不提，不会删。'),
+          hintRow('自动抽取', '关 = 抽取队列先停着。开 = 队列会跑；旧事实路现在是关的，跑了也不写进记忆。新事实不走这个开关，走「库」里的自己标事实。'),
+          hintRow('每轮注入', '每一轮塞进提示词的记忆，最多占这么多 token。调小少提旧事，调大就多带一点。')),
         h('div', { style: { marginTop: 10, display: 'flex', gap: 8, alignItems: 'center' } },
           h(Btn, { primary: true, disabled: busy, onClick: save }, busy ? '保存中…' : '保存'),
           h(Btn, { ghost: true, disabled: busy, onClick: reset }, '恢复默认')),
@@ -200,7 +200,8 @@
       const grouped = new Set()
       PARAM_TAB_GROUPS.forEach((g) => g.keys.forEach((k) => grouped.add(k)))
       // 娌″綊鍒颁换浣曢〉澶存爣绛剧殑鍙傛暟锛屼互鍙婂彧璇婚」锛岄兘杩涖€屽叾浠栥€?''
-              const otherParams = ((params.data) || []).filter((p) => !grouped.has(p.key) && visible(p))
+              const HIDDEN_PARAMS = new Set(['motive.multiparent'])
+      const otherParams = ((params.data) || []).filter((p) => !grouped.has(p.key) && !HIDDEN_PARAMS.has(p.key) && visible(p))
       const paramRows = (list) => list.map((p) => h(ParamRow, {
         key: p.key, p, view,
         draft: drafts[p.key],
@@ -235,7 +236,7 @@
                   view === 'tech' && extra.length
                     ? (g.key === 'affect'
                       ? h(FoldBlock, { title: '公式版本', desc: '一般不动' }, h(Card, null, paramRows(extra)))
-                      : h(FoldBlock, { title: '缺口算法版本', desc: '一般不动' }, h(Card, null, paramRows(extra))))
+                      : h(FoldBlock, { title: '其余参数', desc: '一般不动' }, h(Card, null, paramRows(extra))))
                     : null)))
       })
       return h('div', null,
@@ -249,7 +250,7 @@
           h('div', { className: 'dshc-set-lead-d' },
             '记忆、鱼格、情绪、驱力各自一组：能改的参数就收在对应的那一组里。不归标签的（头像、自动行为、额度、维护、说明）统一放到最后「其他」。'),
           h(SettingJump, {
-            items: [['memory', '记忆'], ['mind', '心里'], ['gate', '认人'], ['persona', '鱼格'], ['affect', '情绪'], ['drive', '驱力'], ['other', '其他']],
+            items: [['memory', '记忆'], ['libraries', '库'], ['mind', '心里'], ['gate', '认人'], ['persona', '鱼格'], ['affect', '情绪'], ['drive', '驱力'], ['other', '其他']],
           })),
 
         tabGroups,
@@ -314,12 +315,6 @@
               h(Btn, { onClick: saveBudget }, '保存')),
             h('div', { className: 'dshc-note' }, '金额预算先关掉了：现在没有按钱计价的来源，留着只会是个永远 0 的摆设。'))) : null,
 
-        view === 'tech' ? h(FoldBlock, { title: '冷却', desc: '同字段 7 天 / 同维度 6 小时' },
-          h('div', null,
-            (cools.data || []).length === 0 ? h('div', { className: 'dshc-sub' }, '当前没有生效中的冷却。')
-              : (cools.data || []).map((r, i) => h(Row, { key: i, label: r.scope },
-                h('span', { className: 'm' }, r.key), h('span', { className: 'v dshc-mono' }, String(r.until || '').slice(5, 16)))))) : null,
-
         h(Sec, { techOnly: true, title: view === 'user' ? '刚改完要等多久' : '冷却', desc: '同字段 7 天、同维度 6 小时；冷却期内提案会被 G4 拦下。' },
           h(Card, null,
             (cools.data || []).length === 0 ? h('div', { className: 'dshc-sub' }, '当前没有生效中的冷却。')
@@ -364,12 +359,6 @@
               : (acts.data || []).slice(0, 10).map((a) => h(Row, { key: a.id, label: a.port },
                 h(Pill, { tone: a.status === 'sent' || a.status === 'fetched' ? 'ok' : undefined }, a.status),
                 h('span', { className: 'm dshc-mono' }, String(a.created_at || '').slice(5, 16)))))),
-
-        h(FoldBlock, { title: '测试标准', desc: '契约 22 / 硬门槛 8 / 指标 51' },
-          h(Card, null,
-            h(Row, { label: '契约测试', value: '22 条' }),
-            h(Row, { label: '硬门槛', value: '8 条' }),
-            h(Row, { label: '指标总数', value: '52 条' }))),
 
         h(FoldBlock, { title: '人文社科依据', desc: '这些设计从哪来' },
           h(Card, null, h('div', { className: 'dshc-sub' },

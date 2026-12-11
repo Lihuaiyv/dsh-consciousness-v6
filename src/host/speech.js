@@ -2,7 +2,7 @@
  * 宿主语音转文字。服务名 speechToText。
  * resolve({ audio, language }) 然后 transcribe(spec, signal)。
  */
-import { inspectWav } from '../parts/ear/probe.js'
+import { assertDshWav } from '../parts/ear/probe.js'
 
 export const SPEECH_SERVICE = 'speechToText'
 export const DEFAULT_STT_LANGUAGE = 'auto'
@@ -11,8 +11,7 @@ export async function transcribeViaDsh({ service, wav, language = DEFAULT_STT_LA
   if (!service || typeof service.resolve !== 'function' || typeof service.transcribe !== 'function') {
     throw new Error('DSH 的语音转文字没启用：请把 @deepseek-ai/dsh-experimental-voice-input-bundle 加进 profile 的 bundles 并重启')
   }
-  const check = inspectWav(wav)
-  if (!check.ok) throw new Error(`音频不符合 DSH 语音服务的要求：${check.reason}`)
+  assertDshWav(wav)
   const spec = service.resolve({ audio: new Uint8Array(wav), language })
   const transcript = await service.transcribe(spec, signal ?? AbortSignal.timeout(120_000))
   const text = String(transcript?.text ?? '').trim()

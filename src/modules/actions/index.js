@@ -4,7 +4,7 @@
  * 闸门仍是 action_ports（默认全关）：工具一直在，执行时先看对应端口开没开。
  * 这样开关只影响「能不能动手」，不影响模型知不知道有这回事。
  */
-import { now, localDay, localDayBounds } from '../../db.js'
+import { now, localDay, localDayAt, localDayBounds } from '../../db.js'
 import { nid, getFlag, getParam } from '../../kernel.js'
 import { htmlToText } from './util.js'
 import { canFetch, assertSearch, fetchPage, searchPages } from '../../host/web.js'
@@ -15,7 +15,10 @@ import { budgetConsume } from '../drive.js'
 import { appendTurn } from '../archive.js'
 import { writeChatTurnRow } from '../turn_write.js'
 import { createInboxItem } from '../selfmod_store.js'
-import { recallTool, renderRecall, LAYERS, DEFAULT_LAYERS } from '../recall_tool.js'
+import { recallTool, renderRecall, LAYERS, DEFAULT_LAYERS, latestUserFragment } from '../recall_tool.js'
+// 自标事实复用事实库的同一套值规则（stripSpace / 口令 / 程度词 / 键），别另写一份。
+import { stripSpace, subjectKey, valueKey, normRuleKey, COMMAND_RE, DIRECTIVE_RE, BARE_NUMBER_RE, TASK_DEIXIS_RE, VAGUE_VALUE_RE } from '../fact_candidate.js'
+import { hasLiveFact } from '../fact_store.js'
 import { eventTrace } from '../event_causal_read.js'
 import { ingestBrowse } from '../browse.js'
 import { recordFeel, FEEL_GUIDE } from '../feel.js'
@@ -849,7 +852,7 @@ export function createActionTools({ getDb, getAgentId, getAgentIdForSession, get
         + 'path 填音频文件路径，wav / mp3 / amr 都行；转出来是空就当没听出字，不要自己猜内容。'
         + '除了字，还会给出这段声音是怎么说的（快慢、起伏、停顿、音高，见 shape / shape_words）——那是量出来的，不是猜的。',
       parameters: schema({
-        path: str('本地音频文件路径，例如 C:\\Users\\me\\voice.wav'),
+        path: str('本地音频文件路径，例如 C:\\Users\\me\\voice.wav'), // check-paths:allow 举例给模型看，代码不打开这个路径
         language: str('语言，默认 auto（中英混说也行）'),
       }, ['path']),
       output: {
@@ -935,6 +938,105 @@ export function createActionTools({ getDb, getAgentId, getAgentIdForSession, get
       },
     },
     {
+      /* 自标事实：白天只把这一条记进 flags，不在当时写库。
+         夜里会不会写进事实库，只看 memory.facts.selfmark.promote。
+         quote 必须在这一轮主人原话里逐字出现；text 4~40、quote 4~80；每天最多 2 条。 */
+      name: 'mark_fact',
+      description: '聊天时把一句值得记住的事实标下来（入料，不等于记住；夜里统一判留不留）。像 feel 一样是我自己的动作，不是每轮必填，每天最多 2 条。'
+        + '只在「换一天、换一件事还成立」时用。不写：这一轮的任务、问句、情绪、转述（「他刚才说」）、我的推测、自省感慨。'
+        + 'text 用原话里的那截词句（quote 里逐字有），别改成自己的话。',
+      parameters: schema({
+        text: str('一句能独立成立的事实，4~40 字：必须能在 quote 里逐字找到（库里的 value 也是这么卡的）'),
+        quote: str('原话：必须能在这一轮主人说的话里逐字找到（4~80 字）'),
+        subject: str('主语：主人 / 小汐 / 项目名；不填默认「主人」'),
+        kind: {
+          type: 'string', enum: ['preference', 'boundary', 'profile', 'project', 'behavior', 'world'],
+          description: 'preference=稳定偏好 / boundary=边界规矩 / profile=身份处境 / project=项目决定 / behavior=行为习惯 / world=通用规律（都能落到 fact_struct 的 kind+predicate）',
+        },
+      }, ['text', 'quote', 'kind']),
+      output: {
+        schema: { type: 'object', properties: { ok: { type: 'boolean' }, skipped: { type: 'string' }, today: { type: 'number' }, cap: { type: 'number' }, text: { type: 'string' } } },
+        /* 只回一句账：落点、影子都不往回收。像 feel 一样，不当监工。 */
+        render: (_a, v) => {
+          if (!v || !v.ok) return TEXT('没记：' + ((v && v.skipped) || '原因不明'))
+          const n = v.today + '/' + v.cap
+          if (v.promote === 'on') return TEXT('记下了（' + n + '）。夜里判成留下才进事实库。')
+          if (v.promote === 'dry') return TEXT('记下了（' + n + '）。夜里只出计划，不进事实库。')
+          return TEXT('记下了（' + n + '）。不进事实库。')
+        },
+      },
+      timeoutMs: 5000,
+      presentCall: (args) => ({ card: 'generic', title: '记事实 · ' + String((args && args.text) || '').slice(0, 20), kind: 'other', rawInput: args }),
+      async execute(args, exec) {
+        const d = db()
+        const a = aidOfSession(exec) || aid()
+        if (!d || !a) return { ok: false, skipped: 'no_db' }
+        if (String(getParam(d, a, 'memory.facts.selfmark') || 'shadow') === 'off') {
+          return { ok: false, skipped: '自标事实是关着的' }
+        }
+        let promote = 'on'
+        try {
+          const raw = getParam(d, a, 'memory.facts.selfmark.promote')
+          promote = (raw == null || raw === '') ? 'on' : String(raw)
+        } catch { promote = 'off' }
+        const text = String((args && args.text) || '').trim()
+        const quote = String((args && args.quote) || '').trim()
+        const kind = String((args && args.kind) || '').trim()
+        const subject = String((args && args.subject) || '主人').trim()
+        const KINDS = ['preference', 'boundary', 'profile', 'project', 'behavior', 'world']
+        if (!text || text.length < 4 || text.length > 40) return { ok: false, skipped: 'text 要 4~40 字' }
+        if (!quote || quote.length < 4 || quote.length > 80) return { ok: false, skipped: 'quote 要 4~80 字' }
+        if (!KINDS.includes(kind)) return { ok: false, skipped: 'kind 只能是 ' + KINDS.join('/') }
+        if (!subject || subject.length > 20) return { ok: false, skipped: 'subject 要 1~20 字' }
+        // 库里的值上限：preference/project 只收 20，其余 40；夜里升格不会再被 value_long 拦。
+        const maxText = (kind === 'preference' || kind === 'project') ? 20 : 40
+        if (text.length > maxText) return { ok: false, skipped: 'text 太长：' + kind + ' ≤' + maxText + ' 字' }
+        // 和 fact_candidate 同一套「不是事实」的规则：任务口令 / 指代 / 程度词。
+        const flat = stripSpace(text)
+        if (COMMAND_RE.test(flat) || DIRECTIVE_RE.test(flat) || BARE_NUMBER_RE.test(flat)) {
+          return { ok: false, skipped: '这一轮的任务口令不收' }
+        }
+        if (TASK_DEIXIS_RE.test(flat)) return { ok: false, skipped: '带这一轮指代的词不收' }
+        if (VAGUE_VALUE_RE.test(flat)) return { ok: false, skipped: '程度词不收' }
+        // text 必须能在 quote 里逐字找到（库里 value ⊂ quote 用的是 stripSpace），不改成自己的话。
+        if (!stripSpace(quote).includes(flat)) return { ok: false, skipped: 'text 要在 quote 里逐字找到（别改成自己的话）' }
+        // 这一轮的原话：交给 recall_tool 的只读函数取（actions 自己不读 fragments）。
+        const sid = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : ''
+        const row = latestUserFragment(d, { sessionId: sid, agentId: a })
+        if (!row || !String(row.text || '').includes(quote)) {
+          return { ok: false, skipped: 'quote 不在这一轮原话里（要逐字）' }
+        }
+        // 日界跟夜巡共用 04:00：0~4 点标的事实算前一天，别被漏审。
+        const day = localDayAt(new Date(), 4)
+        const prefix = 'memory.fact.selfmark.' + a + '.' + day + '.'
+        let todayRows = []
+        try { todayRows = d.prepare('SELECT value FROM flags WHERE key LIKE ?').all(prefix + '%') } catch { todayRows = [] }
+        // 写时查重：同 aid 最近的自标账（跨天、同义写法也算）+ 库里 live 事实。
+        const dupKey = subjectKey(subject) + '|' + normRuleKey(text)
+        let recentRows = []
+        try { recentRows = d.prepare('SELECT value FROM flags WHERE key LIKE ?').all('memory.fact.selfmark.' + a + '.%') } catch { recentRows = [] }
+        for (const r of recentRows) {
+          try {
+            const m = JSON.parse(String(r.value))
+            if (subjectKey(m && m.subject) + '|' + normRuleKey(m && m.text) === dupKey) {
+              const where = String(m && m.day) === day ? '今天' : '最近'
+              return { ok: false, skipped: where + '已经记过这一条了（同义写法也算）' }
+            }
+          } catch { /* 坏账不挡新标 */ }
+        }
+        try {
+          if (hasLiveFact(d, subjectKey(subject), valueKey(text))) return { ok: false, skipped: '库里已经有这条事实了' }
+        } catch { /* fact_struct 没建就按空算 */ }
+        const n = todayRows.length
+        if (n >= 2) return { ok: false, skipped: '今天已经 2 条了（上限 2/天）', today: n, cap: 2 }
+        const key = prefix + (n + 1)
+        d.prepare('INSERT OR REPLACE INTO flags(key,value) VALUES(?,?)').run(key, JSON.stringify({
+          text, quote, kind, subject, fragment_id: row.id || null, day, at: now(), turn_id: row.turn_id || null, session_id: sid || null, mode: 'shadow',
+        }))
+        return { ok: true, today: n + 1, cap: 2, text, subject, kind, promote }
+      },
+    },
+    {
       /* 动机与计划（P1）：交一版「这轮为什么值得做 + 台上做哪几件事」。
          名字用 plan_note 而不是 plan：plan 在宿主里像是个内部概念，注册上去会被静静丢掉
          （2026-11-24 实测：工具表里一直没有它，报 unknown tool）。 */
@@ -997,6 +1099,8 @@ export function createActionTools({ getDb, getAgentId, getAgentIdForSession, get
           },
         },
         close: { type: 'boolean', description: '到此为止填 true：之后只能读、不能再动手。想边做边说就别带；重开就交一版不带 close、换台面的。' },
+        // 2026-12-11（P1）：可选动机线——接哪根 motive 枝，或 none 不接；不带就不表态。
+        line: str('可选：接哪根动机枝（br_*）或 none 不接；带 br_* 时读口「现在」优先用它'),
       }, ['motive']),
       output: {
         schema: {
@@ -2254,6 +2358,7 @@ function writeSelfFrame(d, a, sid, args) {
 
 const TOOL_ORDER = [
   'feel',
+  'mark_fact',
   'plan_note',
   // 判断层发出去（不等）：越早越好，它在后台跑
   'emotion',

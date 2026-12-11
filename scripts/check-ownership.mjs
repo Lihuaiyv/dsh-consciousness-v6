@@ -14,9 +14,9 @@ const src = path.join(__dirname, '..', 'src')
 // 写：INSERT / REPLACE / UPDATE / DELETE / 改表结构；读：FROM / JOIN
 // 2026-12-02：建表写的是 `CREATE TABLE IF NOT EXISTS ${INTENT_TABLE}`——表名在模板变量里，
 // 正则抓不到字面量，就会退回去把 IF 当成表名。现在把 `${VAR}` 也当一个 token 抓出来再跳过。
-const WRITE_RE = /\b(?:INSERT(?:\s+OR\s+REPLACE)?\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE)\s+(?:IF\s+NOT\s+EXISTS\s+)?(\$\{[^}]+\}|[a-zA-Z_][a-zA-Z0-9_]*)/gi
+const WRITE_RE = /\b(?:INSERT(?:\s+OR\s+(?:REPLACE|IGNORE))?\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE)\s+(?:IF\s+NOT\s+EXISTS\s+)?(\$\{[^}]+\}|[a-zA-Z_][a-zA-Z0-9_]*)/gi
 const READ_RE = /\b(?:FROM|JOIN)\s+(\$\{[^}]+\}|[a-zA-Z_][a-zA-Z0-9_]*)/gi
-const SKIP = new Set(['select', 'set', 'values', 'where', 'and', 'or', 'on', 'as', 'left', 'right', 'inner', 'outer', 'cross'])
+const SKIP = new Set(['select', 'set', 'values', 'where', 'and', 'or', 'on', 'as', 'left', 'right', 'inner', 'outer', 'cross', 'if', 'not', 'exists'])
 
 function walk(dir, out = []) {
   for (const name of fs.readdirSync(dir)) {
@@ -121,5 +121,32 @@ if (violations.length) {
   process.exit(1)
 }
 
+// 没进归属名单、又在写业务表的文件。schema 是建表的地方，不算业务写手。
+// 欠账只许变短：新文件写了业务表却不登记，这里会红。
+const SCHEMA_FILES = new Set(['db.js', 'schema_recovered.js'])
+const WRITER_DEBT = new Set()
+const untracked = []
+for (const file of walk(src)) {
+  const rel = path.relative(src, file).replace(/\\/g, '/')
+  if (tracked.has(rel) || SCHEMA_FILES.has(rel) || WRITER_DEBT.has(rel)) continue
+  const text = fs.readFileSync(file, 'utf8')
+  const business = new Set()
+  for (const m of text.matchAll(WRITE_RE)) {
+    if (String(m[1]).startsWith('${')) continue
+    const t = m[1].toLowerCase()
+    if (SKIP.has(t) || SHARED.includes(t)) continue
+    business.add(t)
+  }
+  if (business.size) untracked.push(rel + ' → ' + [...business].join(','))
+}
+if (untracked.length) {
+  console.error('有文件在写业务表，却不在归属名单里（欠账名单也不含它）：')
+  for (const line of untracked) console.error('  ' + line)
+  process.exit(1)
+}
+
 const pending = Object.keys(OWNERSHIP).length - declaredDomains
 console.log(`ownership ok — ${files.length} files；已分读写 ${declaredDomains} 个域，其余 ${pending} 个域还按老样子；shared=[${SHARED.join(',')}]`)
+console.log(WRITER_DEBT.size
+  ? '写手欠账 ' + WRITER_DEBT.size + ' 个文件（不许再增加）：' + [...WRITER_DEBT].join('、')
+  : '写手欠账 0')

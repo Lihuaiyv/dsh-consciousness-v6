@@ -19,7 +19,8 @@ import { setMemoryFts } from './memory_fields.js'
 import { hasNegation, isPositiveCompoundAt } from './negation.js'
 import { reviseMemory, invalidateMemory, deleteMemoryByGate, disputeOpen } from './timeline.js'
 import { isStalePair } from './stale_pair.js'
-import { structureCandidates, judgePair, pairKey } from './pair_judge.js'
+import { structureCandidates, judgePair, pairKey, appliedShouldBe, autoVerdicts } from './pair_judge.js'
+import { markFactExpired } from './fact_store.js'
 import { pickSuperseded } from './supersede_pick.js'
 import { tx, getParam, model } from '../kernel.js'
 // 2026-11-13：工作模式跳过窄门判定（它只写 shadow 事件，不影响记忆本身）。
@@ -446,17 +447,31 @@ function maybeJudge(db, aid, cand, out, opt) {
         }).slice(0, 800), new Date().toISOString())
       } catch { /* 事件失败不影响 */ }
 
-      if (mode === 'on' && r.verdict === 'supersede') {
+      let invalidated = 0
+      // 2026-12-10（P1-4）：允许自动改状态的路由白名单决定，默认只有 supersede；
+      // conflict 永远进不来（矛盾只登记，见 pair_judge.autoVerdicts）。
+      let auto = ['supersede']
+      try { auto = autoVerdicts(getParam(db, aid, 'memory.facts.auto')) } catch { auto = ['supersede'] }
+      if (mode === 'on' && auto.includes(r.verdict)) {
         try {
           const at = new Date().toISOString()
-          invalidateMemory(db, aid, target.row.id, { at, reason: 'judge_supersede', causeId: newRow.id, actor: 'gate' })
-          db.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(evId(), aid, 'memory.judge.superseded',
-            JSON.stringify({ old: target.row.id, by: newRow.id, via: 'gate' }), at)
+          const res = invalidateMemory(db, aid, target.row.id, {
+            at, reason: 'judge_supersede', causeId: newRow.id, supersededBy: newRow.id, actor: 'gate',
+          })
+          invalidated = Number(res && res.changes) || 0
+          if (invalidated) {
+            // Graphiti 四轴：旧条在记忆层被封的同时，事实结构层记「系统何时标失效」。
+            try { markFactExpired(db, target.row.id, { at }) } catch { /* 结构表不在就算了 */ }
+            db.prepare('INSERT INTO events VALUES(?,?,?,?,?)').run(evId(), aid, 'memory.judge.superseded',
+              JSON.stringify({ old: target.row.id, by: newRow.id, via: 'gate' }), at)
+          }
         } catch { /* 作废失败就别动它 */ }
       }
       try {
+        // 2026-12-10（W8-2）：applied 不再只看 mode+verdict——旧条没真封、superseded_by 没落，就不许写 1。
+        const applied = appliedShouldBe({ mode, verdict: r.verdict, invalidated, supersededBy: newRow.id })
         db.prepare('UPDATE memory_pair_judge SET applied=? WHERE pair_key=?')
-          .run(mode === 'on' && r.verdict === 'supersede' ? 1 : 0, key)
+          .run(applied ? 1 : 0, key)
       } catch { /* 没缓存表就算了 */ }
     })().catch(() => {})
     judgeState.pending.add(p)

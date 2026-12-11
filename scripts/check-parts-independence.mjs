@@ -17,7 +17,7 @@ import { PARTS } from '../src/modules/parts.js'
 import { OWNERSHIP, WRITES, SHARED, tablesForFile, MAINTENANCE } from '../src/ports/ownership.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const WRITE_RE = /\b(?:INSERT(?:\s+OR\s+REPLACE)?\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?|ALTER\s+TABLE|DROP\s+TABLE)\s+([a-zA-Z_][a-zA-Z0-9_]*)/gi
+const WRITE_RE = /\b(?:INSERT(?:\s+OR\s+(?:REPLACE|IGNORE))?\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?|ALTER\s+TABLE|DROP\s+TABLE)\s+([a-zA-Z_][a-zA-Z0-9_]*)/gi
 // if：`CREATE TABLE IF NOT EXISTS ${表名}` 在表名不是字面量时，会把 IF 认成表名。
 const SKIP = new Set(['select', 'set', 'values', 'where', 'and', 'or', 'on', 'as', 'if'])
 

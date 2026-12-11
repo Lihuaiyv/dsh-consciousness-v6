@@ -16,6 +16,8 @@
  * 边界：只读。不写表、不改状态、不 touch。
  */
 
+import { planForget } from './fact_forget.js'
+
 /** 已经说好要忘的记忆 id 集合。 */
 export function forgottenMemoryIds(db, aid) {
   const out = new Set()
@@ -205,6 +207,7 @@ export function forgottenItemIds(db, aid, items) {
   const forget = forgottenTurnIds(db, aid)
   const drop = new Set()
   if (!forget.size || !Array.isArray(items) || !items.length) return drop
+  const explicitlyHidden = forgottenMemoryIds(db, aid)
   const by = { mem: [], raw: [], far: [], ev2: [] }
   for (const it of items) {
     const id = String((it && it.id) || '')
@@ -222,10 +225,31 @@ export function forgottenItemIds(db, aid, items) {
   }
   chunks(by.mem, (part, ph) => {
     try {
-      for (const r of db.prepare(`SELECT id, source_turn_id FROM memory_items WHERE agent_id=? AND id IN (${ph})`).all(aid, ...part)) {
+      for (const r of db.prepare(`SELECT id, source_turn_id, type FROM memory_items WHERE agent_id=? AND id IN (${ph})`).all(aid, ...part)) {
+        // 2026-12-10（地基 §8）：事实只认「显式 HIDE」与「出处链」——没有 support 的老事实
+        // 不许被轮次级联 HIDE，只能封口。所以 type='fact' 跳过 source_turn_id 那条旧反推。
+        if (explicitlyHidden.has(String(r.id))) { drop.add(String(r.id)); continue }
+        if (String(r.type) === 'fact') continue
         if (r.source_turn_id && forget.has(String(r.source_turn_id))) drop.add(String(r.id))
       }
     } catch { /* 老库没有这列 */ }
+    // W8-5（2026-12-10）：事实跟着出处走——支撑碎片所在的轮**全部**被忘，事实一起丢；
+    // 只忘一部分的不在这里丢（读时脱敏，见 fact_forget.maskQuotes）。
+    try {
+      const rows = db.prepare(`SELECT ms.memory_id mid, ms.fragment_id fid, f.turn_id t
+        FROM memory_support ms LEFT JOIN fragments f ON f.id=ms.fragment_id
+        WHERE ms.memory_id IN (${ph})`).all(...part)
+      const byMid = new Map()
+      for (const r of rows) {
+        const mid = String(r.mid)
+        if (!byMid.has(mid)) byMid.set(mid, [])
+        byMid.get(mid).push({ fragment_id: String(r.fid), turn_id: r.t ? String(r.t) : '' })
+      }
+      for (const [mid, sups] of byMid) {
+        const hidden = new Set(sups.filter((s) => s.turn_id && forget.has(s.turn_id)).map((s) => s.fragment_id))
+        if (planForget({ supports: sups, forgotten: hidden }).action === 'hide') drop.add(mid)
+      }
+    } catch { /* 没有 memory_support 表 */ }
   })
   chunks(by.raw, (part, ph) => {
     try {

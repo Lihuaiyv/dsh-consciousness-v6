@@ -16,8 +16,9 @@ function check(name, ok, detail) {
 
 const db = openDb(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dshc-w2-upg-')), 'app.db'))
 const aid = 'agt_w2_upg'
-// 用昨天：repairOldDiaries 的窗口是 day>=since && day<today（不碰今天）
-const day = localDay(new Date(Date.now() - 86400000))
+// 用前天：repairOldDiaries 的窗口是 day>=since && day<today（不碰今天）。
+// 不能用「昨天」——本地日界是 04:00，凌晨 0–4 点时 localDay(now-1d) 仍等于「今天」，会被窗口排除。
+const day = localDay(new Date(Date.now() - 2 * 86400000))
 const nowIso = new Date().toISOString()
 db.prepare('INSERT INTO agents(id,name,mode,status,created_at,schema_version) VALUES(?,?,?,?,?,1)')
   .run(aid, '小测', 'daily', 'active', nowIso)

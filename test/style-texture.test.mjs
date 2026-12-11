@@ -69,7 +69,7 @@ function check(name, ok, detail) {
   const work = [
     '帮我改一下 src/api.js 的报错',
     '```js\nconst a = 1\n```',
-    'C:\\Users\\x\\app.db 读一下',
+    'C:\\Users\\x\\app.db 读一下', // check-paths:allow 夹具
     'pnpm test 跑一遍',
     '这个函数返回 undefined',
     '数据库那块编译不过',

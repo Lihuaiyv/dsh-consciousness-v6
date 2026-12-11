@@ -15,6 +15,11 @@
  */
 import { clampInjection, finishInjection } from './pack.js'
 import { budgetOf as injectBudgetOf } from './inject_budget.js'
+import { getParam } from '../kernel.js'
+import { localDay } from '../db.js'
+import { factLinesForInjection } from './fact_read.js'
+// 2026-12-11（W10）：动机读口「这一阵」——不常驻，只在点到/真变时出一行，一天一次。
+import { pickMotiveLine } from './motive_read.js'
 
 let contextBlockGetter = null
 
@@ -54,7 +59,20 @@ export function clampContextBlock(s, max) {
 export function buildInjection(db, aid, ctx = {}, channel = 'web') {
   const text = String(ctx.text || '')
   const recall = Array.isArray(ctx.recall) ? ctx.recall : []
-  const extraLines = Array.isArray(ctx.extraLines) ? ctx.extraLines : []
+  const extraLines = Array.isArray(ctx.extraLines) ? ctx.extraLines.slice() : []
+  // W8-4（2026-12-10）：事实副句接入。默认关；主位不明时 factLinesForInjection 自己也返回空，
+  // 所以没改调用方之前行为不变（先接线、再逐个调用方给主位）。
+  try {
+    if (String(getParam(db, aid, 'memory.facts.v2') || 'off') === 'on') {
+      const touch = String(getParam(db, aid, 'memory.facts.touch') || 'off') === 'on'
+      extraLines.push(...factLinesForInjection(db, aid, ctx, { touch }))
+    }
+  } catch { /* 开关读不到就当关 */ }
+  // W10：动机读口。不常驻——没点到、没变化就不出；出也只出一天一次。
+  try {
+    const m = pickMotiveLine(db, aid, localDay(new Date()), { query: text })
+    if (m && m.enabled) extraLines.push({ text: m.line, key: 'motive' })
+  } catch { /* 读口失败不影响注入 */ }
   const budget = Number(ctx.budget) > 0 ? Number(ctx.budget) : injectBudgetOf(db, aid, 'memory')
   const body = buildContextBlock(db, aid, {
     recall,

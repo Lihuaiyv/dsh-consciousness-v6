@@ -253,7 +253,8 @@ async function routes(db, method, path, body, role, bound) {
         maxTokens: Number(body.maxTokens) || 2000,
         model: String(body.model || ''),
         temperature: body.temperature == null ? null : Number(body.temperature),
-        format: body.format === undefined ? 'json' : String(body.format || ''),
+        // 2026-12-10：format 允许传 JSON Schema 对象（Ollama 支持），别 String() 成 "[object Object]"。
+        format: body.format == null ? 'json' : (typeof body.format === 'object' ? body.format : String(body.format || '')),
         timeoutMs: Number(body.timeoutMs) || 180000,
         label: String(body.label || 'exp').slice(0, 40),
       })
@@ -330,6 +331,14 @@ async function routes(db, method, path, body, role, bound) {
       speaker: { channel, handle, name: String(sp.name || '') },
     })
     return { ...out, agent_id: got.agent.id, conversation_id: conv, bound_new: !!got.bound_new }
+  }
+  // 2026-12-11（P8）：动机树只读视图（根 → 主干 → 枝 → 叶）；不写库、不调模型。
+  if (method === 'GET' && path.split('?')[0] === '/motive/tree') {
+    const aid = String(q(path, 'agent_id') || f.getFlag(db, 'active_agent') || '').trim()
+    if (!aid) err(400, 'INVALID_ARGUMENT', '缺 agent_id')
+    const days = Number(q(path, 'days')) || 30
+    const { motiveTreeView } = await import('./modules/motive_read.js')
+    return { ok: true, ...motiveTreeView(db, aid, { days }) }
   }
   if (method === 'GET' && path.split('?')[0] === '/v1/conversations') {
     const only = q(path, 'agent_id') || null

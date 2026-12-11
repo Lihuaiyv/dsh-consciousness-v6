@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // 一次性拆分：把 client.js 的 factory 体切成多份源码，构建脚本再拼回去。
 // 安全性保证：build 出来的字节必须和原文件完全一致，否则不写盘。
-const ROOT = 'D:\\deepseek_local\\plugins\\dsh-consciousness-v6';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = path.join(ROOT, 'client.js');
 const OUT = path.join(ROOT, 'client');
 const SRC_DIR = path.join(OUT, 'src');

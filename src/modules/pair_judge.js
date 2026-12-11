@@ -14,8 +14,100 @@
 
 import crypto from 'node:crypto'
 import { topicOfFactKey } from './passport.js'
+import { slotSig, stripSpace, valueKey } from './fact_candidate.js'
 
 export const VERDICTS = Object.freeze(['supersede', 'supplement', 'unrelated', 'uncertain'])
+
+/**
+ * W8 六路关系（地基 §6.2）。旧的四档（VERDICTS）保留给现有消费者；
+ * 新路径（事实升格/门）用这六路。顺序即判定顺序，不要重排。
+ */
+export const RELATIONS = Object.freeze(['duplicate', 'refine', 'supersede', 'conflict', 'coexist', 'unrelated'])
+/** 天然多值的谓词：同槽同区间不判矛盾，判并存。写死（地基 §6.2）。 */
+export const MULTIVALUE = Object.freeze(['preference', 'project'])
+
+/** 字二元组 Jaccard（中文没有分词器；0.85 只在同 slotSig 内用）。 */
+export function bigramJaccard(a, b) {
+  const grams = (s) => {
+    const t = stripSpace(s)
+    const out = new Set()
+    for (let i = 0; i + 1 < t.length; i++) out.add(t.slice(i, i + 2))
+    if (!out.size && t) out.add(t)
+    return out
+  }
+  const A = grams(a); const B = grams(b)
+  if (!A.size || !B.size) return 0
+  let inter = 0
+  for (const g of A) if (B.has(g)) inter++
+  return inter / (A.size + B.size - inter)
+}
+
+/** 两个 valid 区间是否相交；任一侧缺 from 就视为「不可知」（返回 false）。 */
+export function intervalOverlap(aFrom, aTo, bFrom, bTo) {
+  const t = (v) => { const n = Date.parse(String(v || '')); return Number.isFinite(n) ? n : null }
+  const af = t(aFrom); const bf = t(bFrom)
+  if (af === null || bf === null) return false
+  const at = t(aTo) ?? Infinity
+  const bt = t(bTo) ?? Infinity
+  return af < bt && bf < at
+}
+
+/**
+ * 六路判定（纯规则，0 调用）。oldF/newF: {subject_key,predicate,value,value_key,valid_from,valid_to}
+ * 顺序：无关 → 签名不同（相交=矛盾/不交=取代）→ 相交（重复/并存/矛盾）→ 包含（细化）→ 相似（重复）→ 取代。
+ */
+export function relateFacts(oldF = {}, newF = {}, opt = {}) {
+  const multi = new Set(opt.multivalue || MULTIVALUE)
+  const os = String(oldF.subject_key ?? '').toLowerCase()
+  const ns = String(newF.subject_key ?? '').toLowerCase()
+  const op = String(oldF.predicate ?? '')
+  const np = String(newF.predicate ?? '')
+  if (!os || !ns || os !== ns || !op || op !== np) return { relation: 'unrelated', reason: 'slot' }
+
+  const oSig = slotSig(oldF.value_key ?? oldF.value)
+  const nSig = slotSig(newF.value_key ?? newF.value)
+  const overlap = intervalOverlap(oldF.valid_from, oldF.valid_to, newF.valid_from, newF.valid_to)
+  if (oSig !== nSig) return { relation: overlap ? 'conflict' : 'supersede', reason: 'sig' }
+
+  if (overlap) {
+    const ov = String(oldF.value_key ?? valueKey(oldF.value))
+    const nv = String(newF.value_key ?? valueKey(newF.value))
+    if (multi.has(op)) return { relation: 'coexist', reason: 'multivalue' }
+    if (ov === nv) return { relation: 'duplicate', reason: 'same-key' }
+    return { relation: 'conflict', reason: 'same-slot-overlap' }
+  }
+
+  const ov = stripSpace(oldF.value)
+  const nv = stripSpace(newF.value)
+  if (ov && nv && (ov.includes(nv) || nv.includes(ov))) return { relation: 'refine', reason: 'substring' }
+  if (bigramJaccard(ov, nv) >= 0.85) return { relation: 'duplicate', reason: 'sim' }
+  return { relation: 'supersede', reason: 'time-order' }
+}
+
+/**
+ * `applied=1` 的四条件（地基 §6.2）。缺一条都不许写 1：
+ * 总闸开 / 判定是允许自动改状态的那几路 / 旧条真的被写了 invalid_at / superseded_by 落到了新条。
+ */
+export function appliedShouldBe({ mode, verdict, invalidated, supersededBy } = {}) {
+  return String(mode) === 'on' &&
+    AUTO_ALLOWED.includes(String(verdict)) &&
+    Number(invalidated) > 0 &&
+    !!supersededBy
+}
+
+/** 允许自动改状态的两路（地基 §6.2）；白名单只能在这两路里挑。 */
+export const AUTO_ALLOWED = Object.freeze(['supersede', 'refine'])
+
+/**
+ * 解析 `memory.facts.auto`：逗号/空格分隔，只认 AUTO_ALLOWED 里的词，默认 supersede。
+ * 别的词（比如 conflict）一律忽略——矛盾只登记，永不自动解决。
+ */
+export function autoVerdicts(raw) {
+  const list = String(raw ?? '').split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean)
+    .filter((v) => AUTO_ALLOWED.includes(v))
+  const uniq = [...new Set(list)]
+  return uniq.length ? uniq : ['supersede']
+}
 
 /** 模型提示词：只输出一个词。测试里直接断言它的内容。 */
 export const JUDGE_SYS = [

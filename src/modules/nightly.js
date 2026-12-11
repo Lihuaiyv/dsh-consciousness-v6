@@ -14,7 +14,13 @@
  */
 
 import { now } from '../db.js'
-import { nid, getParam, getFlag, model } from '../kernel.js'
+import { nid, getParam, getFlag, setFlag, model } from '../kernel.js'
+// W7 事实候选影子（2026-12-10）：只落 flags，不写 memory_items。
+import { runFactCandidateStep, candidateFlagKey, fragmentFingerprint, selfmarkReviewStep, pruneSelfmarkFlags } from './fact_candidate.js'
+import { promoteSelfMarks } from './fact_promote.js'
+import { rescoreFacts } from './fact_score.js'
+// W9 动机夜间步（2026-12-11）：切块 → 起名 → 挂枝 → 写 motive_blocks / motive_leaves（shadow）。
+import { runMotiveNight } from './motive_night.js'
 // 2026-11-13：工作模式整轮顺延夜巡——模型重活（日记/巩固/反思/自我记忆）等切回日常再补。
 import { isWorkMode } from './work_mode.js'
 import { writeNote } from './selfnote.js'
@@ -141,6 +147,73 @@ export async function causalLinkStep(db, aid, { opt = {} } = {}) {
 }
 
 /**
+ * W7 ②b 事实候选影子步（地基 §5、§11）。
+ * - 开关 memory.facts.candidate.shadow（默认 off）：off 整步跳过、不写 flags、不调模型。
+ * - 幂等：当天 user 碎片指纹没变就 skipped:'done'（同日重跑不重复调用）。
+ * - 只写 flags + pipeline_runs；**一行 memory_items 都不写**。
+ */
+export async function factCandidateStep(db, aid, day, { opt = {} } = {}) {
+  let on = false
+  try { on = String(getParam(db, aid, 'memory.facts.candidate.shadow') || 'off') === 'on' } catch { on = false }
+  if (!on) return { ok: true, skipped: 'off' }
+
+  const key = candidateFlagKey(day)
+  const fp = fragmentFingerprint(db, aid, day)
+  if (!fp) return { ok: true, skipped: 'no-fragments' }
+  try {
+    if (String(getFlag(db, key + '.doneAt') || '') === fp) return { ok: true, skipped: 'done', fp }
+  } catch { /* 没 flags 表就继续跑 */ }
+
+  const t0 = Date.now()
+  let res
+  try {
+    let complete = opt.factComplete
+    if (typeof complete !== 'function') {
+      const L = await import('./local_llm.js')
+      complete = (req) => L.localComplete(db, { ...req, label: 'batch:fact-candidate', block: 'night' })
+    }
+    let maxChars = 6000
+    try { maxChars = Number(getParam(db, aid, 'memory.facts.candidate.maxchars') || 0) || 6000 } catch { maxChars = 6000 }
+    let explicit = 'off'
+    try { explicit = String(getParam(db, aid, 'memory.facts.explicit') || 'off') === 'on' ? 'on' : 'off' } catch { explicit = 'off' }
+    res = await runFactCandidateStep({
+      db, aid, day, complete,
+      params: { shadow: 'on', maxChars, explicit, setFlag: (k, v) => setFlag(db, k, v) },
+    })
+  } catch (e) {
+    res = { ok: false, reason: 'error', error: String((e && e.message) || e).slice(0, 200) }
+  }
+  const ms = Date.now() - t0
+  try {
+    db.prepare(`INSERT INTO pipeline_runs(id,agent_id,day,step,ok,failed,ms,at,detail) VALUES(?,?,?,?,?,?,?,?,?)`)
+      .run(nid('pr_'), aid, day, 'fact-candidate', res.ok ? 1 : 0, res.ok ? 0 : 1, ms, now(), JSON.stringify(res).slice(0, 1000))
+  } catch { /* 记账失败不拖垮夜巡 */ }
+
+  if (res && res.ok && !res.skipped) {
+    try { setFlag(db, key + '.doneAt', fp) } catch { /* 同上 */ }
+    try { pruneFactCandidateFlags(db, day) } catch { /* 同上 */ }
+  }
+  return { ...res, day, ms, fp }
+}
+
+/** 只留最近 retain_days 天的影子 flags（默认 7；地基要求勿动生产对照）。 */
+export function pruneFactCandidateFlags(db, today, retainDays = 7) {
+  const keep = Math.max(1, Number(retainDays) || 7)
+  const rows = db.prepare(`SELECT key FROM flags WHERE key LIKE 'memory.fact.candidates.shadow.%'`).all()
+  const cut = new Date(today + 'T00:00:00')
+  cut.setDate(cut.getDate() - keep)
+  let removed = 0
+  for (const r of rows) {
+    const m = String(r.key).match(/(\d{4}-\d{2}-\d{2})(?:\.doneAt)?$/)
+    if (!m) continue
+    if (m[1] < localDay(cut)) {
+      try { db.prepare('DELETE FROM flags WHERE key=?').run(r.key); removed++ } catch { /* 单条失败不影响 */ }
+    }
+  }
+  return removed
+}
+
+/**
  * 巩固某一天。已经做过就跳过（除非 force）。
  * @returns {Promise<{day:string, skipped?:boolean, steps:Array}>}
  */
@@ -203,6 +276,45 @@ export async function runNightly(db, aid, opt = {}) {
   } catch (e) {
     push('diary', { ok: false, error: String(e && e.message) })
   }
+
+  // ②b 事实候选影子（W7）：要模型的步，工作模式按夜巡规矩跳过；开关默认 off。
+  // 只落 flags，不写 memory_items；同日碎片没变就 skipped:'done'。
+  if (wm) push('fact_candidate', { ok: true, skipped: 'work' })
+  else try { push('fact_candidate', await factCandidateStep(db, aid, day, { opt })) } catch (e) { push('fact_candidate', { ok: false, error: String((e && e.message) || e).slice(0, 120) }) }
+
+  // ②d 动机库夜间步（W9）：切块 → 起名 → 挂枝 → 写 motive_blocks / motive_leaves。
+  // 要模型的步，工作模式跳过。motive.four 跟设置页同一档：off 整步不做；shadow / on 写三张表，不进提示词。
+  if (wm) push('motive_night', { ok: true, skipped: 'work' })
+  else try { push('motive_night', await runMotiveNight(db, aid, day, opt)) } catch (e) { push('motive_night', { ok: false, error: String((e && e.message) || e).slice(0, 120) }) }
+
+  // ②c 自标事实夜里判账：白天的 mark_fact 只是入料，这里规则筛 keep/drop，
+  // 只写 memory.fact.review.<aid>.<day>。selfmark=off 跳过。这一步不写 fact_struct。
+  try {
+    const r = selfmarkReviewStep(db, aid, day)
+    let retain = 7
+    try { retain = Number(getParam(db, aid, 'memory.facts.selfmark.retain_days') || 0) || 7 } catch { retain = 7 }
+    try { r.pruned = pruneSelfmarkFlags(db, day, retain) } catch { r.pruned = 0 }
+    push('selfmark_review', r)
+  } catch (e) { push('selfmark_review', { ok: false, error: String((e && e.message) || e).slice(0, 120) }) }
+
+  // ②d 自标升格：默认 on，把上一行判成 keep 的写进 fact_struct。off 不写；dry 只把计划记进 flags。
+  try {
+    // 读不到就当没开，不把半截开关写成事实。读到空串则用目录默认 on。
+    let pm = 'off'
+    try {
+      const raw = getParam(db, aid, 'memory.facts.selfmark.promote')
+      pm = (raw == null || raw === '') ? 'on' : String(raw)
+    } catch { pm = 'off' }
+    if (pm === 'off') push('selfmark_promote', { ok: true, skipped: 'off' })
+    else {
+      const pr = promoteSelfMarks(db, aid, { day, dryRun: pm !== 'on' })
+      if (pr && pr.dryRun) { try { setFlag(db, 'memory.fact.promote.' + aid + '.' + day, JSON.stringify(pr)) } catch { /* flags 写不进只是没账 */ } }
+      push('selfmark_promote', pr)
+    }
+  } catch (e) { push('selfmark_promote', { ok: false, error: String((e && e.message) || e).slice(0, 120) }) }
+
+  // ②e 读口权重：重算所有 live 事实的「像事实」分（只排续，不删数据）。
+  try { push('fact_rescore', rescoreFacts(db, { day })) } catch (e) { push('fact_rescore', { ok: false, error: String((e && e.message) || e).slice(0, 120) }) }
 
   // ③ 重算热度档位 + 推进温度状态机（P5）
   try {

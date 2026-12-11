@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = 'D:\\deepseek_local\\plugins\\dsh-consciousness-v6';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DOCS = path.join(ROOT, 'docs');
 const files = fs.readdirSync(DOCS, { withFileTypes: true }).filter(d => d.isFile() && d.name.endsWith('.md') && d.name !== 'README.md');
 

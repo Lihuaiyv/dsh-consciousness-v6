@@ -323,13 +323,24 @@ console.log('\n[5/6] 同伴插件')
 if (!NO_PLUGINS) {
   const pluginsOut = path.join(pkg, 'plugins')
   const sibling = path.dirname(R)
-  for (const name of ['dsh-qq-onebot-bridge', 'dsh-video-skin-overlay-fix', 'dsh-bci-bridge']) {
+  for (const name of ['dsh-qq-onebot-bridge', 'dsh-video-skin-overlay-fix', 'dsh-bci-bridge', 'dsh-own-screen-attention']) {
     const src = path.join(sibling, name)
     if (!fs.existsSync(src)) {
       console.log('  ! 缺 ' + name + '（恢复后这条同伴插件要手补）')
       continue
     }
-    const n = copyDir(src, path.join(pluginsOut, name))
+    // 屏幕注意力：模型用 setup-models.ps1 自己下；obj 是编译垃圾；web-iso 是本机 Edge 缓存；日志和截图不带走。
+    // 编译好的 helper/bin 带上，换机器不用先重编。
+    const n = copyDir(src, path.join(pluginsOut, name), (abs) => {
+      if (name !== 'dsh-own-screen-attention') return true
+      const rel = path.relative(src, abs).replace(/\\/g, '/')
+      if (rel === 'helper/models' || rel.startsWith('helper/models/')) return false
+      if (rel === 'helper/obj' || rel.startsWith('helper/obj/')) return false
+      if (rel === 'runtime/web-iso' || rel.startsWith('runtime/web-iso/')) return false
+      if (rel === 'runtime/logs' || rel.startsWith('runtime/logs/')) return false
+      if (rel === 'runtime/shots' || rel.startsWith('runtime/shots/')) return false
+      return true
+    })
     console.log('  ' + name + ' ' + n + ' 个文件')
   }
 } else {
@@ -376,7 +387,7 @@ DSH_HOME：${H}
 - \`data/sessions\`、\`data/attachments\` 对话原文和附件${LEAN ? '（本次 --lean，没带）' : ''}
 - \`data/profiles/desktop\` profile 配置（不含 node_modules）
 - \`data/napcat\` 只有配置，NapCat 本体要重装
-- \`plugins/\` 同目录的 QQ 桥和皮肤修复插件
+- \`plugins/\` 同目录的 QQ 桥、皮肤修复、BCI、屏幕注意力（屏幕注意力不带模型、不带 Edge 缓存；模型恢复后跑 helper/setup-models.ps1）
 - \`manifest.json\` 文件清单 + sha256 + 库条数 + 来源机器
 
 ## 恢复后要自己做的

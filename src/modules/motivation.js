@@ -204,7 +204,8 @@ function paramOf(db, agentId, key, fallback) {
 // 2026-11-26：emotion 也放进来。收口清单默认就是 ['emotion']，它不在豁免里，
 // 等于「先 emotion → plan_note(close) → close」这条路线第一步就调不动。
 // close 仍不放：它是「勾完才允许收口」那道规矩，放进来就没规矩了。
-export const PLAN_EXEMPT = new Set(['plan_note', 'feel', 'emotion'])
+// 2026-12-11：mark_fact 是「入料」，不是干活——像 feel 一样随手就能标，不该先交计划。
+export const PLAN_EXEMPT = new Set(['plan_note', 'feel', 'emotion', 'mark_fact'])
 // 2026-11-26 主人定：收口之后「催已经在跑的子代理」算收尾，不算开新活。
 // 只放 send_message——它只能对已经在的子代理说话，开不出新活；
 // 拉新子代理走 subagent / subagent_fork，那两个照旧拦着；act_send（对外发消息）是另一件事，也不放。
@@ -1188,6 +1189,17 @@ export function submitPlan(db, agentId, { sessionId = null, motive = '', source 
       if (!lr.ok) return { ok: false, reason: lr.reason }
       lineId = lr.lineId || null
       lineCandidates = Array.isArray(lr.candidates) ? lr.candidates : []
+    }
+    // 2026-12-11（P1）：line 指向 motive 枝（br_*）时以它为准写 plan.line_id；none 表示不接。
+    // 旧 intent 的 line 仍照跑（上面那段），这里只覆盖「这一版接的是哪根枝」。
+    const rawMotiveLine = String(line || '').trim()
+    if (rawMotiveLine.startsWith('br_')) {
+      try {
+        const b = db.prepare(`SELECT id FROM motive_branches WHERE agent_id=? AND id=? AND status='open' AND sealed_at IS NULL`).get(String(agentId), rawMotiveLine)
+        if (b) lineId = b.id
+      } catch { /* 没表就忽略 */ }
+    } else if (rawMotiveLine === 'none' || rawMotiveLine === '无') {
+      lineId = null
     }
     // 2026-11-26 裁决：三笔账分开。写了理由的记 skip，不再混进 missing——
     // missing 只记「真的什么都没说」。混在一起会让人以为「没表态」，实际是「交代过了」。

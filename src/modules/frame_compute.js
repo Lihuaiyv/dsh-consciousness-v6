@@ -21,7 +21,8 @@ import { getFlag } from '../kernel.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PROTO = path.resolve(HERE, '../../scratch/proto')
-const DEFAULT_PY = 'D:\\deepseek_local\\plugins\\dsh-bci-bridge\\.venv\\Scripts\\python.exe'
+// 同伴插件和本仓库平级。换机器后还是这个相对位置，不再写盘符。
+const DEFAULT_PY = path.resolve(HERE, '../../../dsh-bci-bridge/.venv/Scripts/python.exe')
 const LOCK = path.join(PROTO, '.compute.lock')
 const LOCK_STALE_MS = 60_000
 

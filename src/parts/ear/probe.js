@@ -39,6 +39,15 @@ export function inspectWav(buffer) {
 }
 
 /**
+ * 宿主把这段字节交给 DSH 之前的同一道体检。
+ * 不合格就抛，句子和以前写在 speech.js 里的那句一样。判断仍只有 inspectWav 一份。
+ */
+export function assertDshWav(wav) {
+  const check = inspectWav(wav)
+  if (!check.ok) throw new Error(`音频不符合 DSH 语音服务的要求：${check.reason}`)
+}
+
+/**
  * 把任意规格的 PCM16 WAV 重写成规范形态：44 字节头 + 音频数据（`fmt ` 在 12、`data` 在 36）。
  * 别的块（LIST 之类）一律丢掉；奇数长度截掉半个字节。
  * @param {Buffer} buffer

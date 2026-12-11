@@ -56,8 +56,8 @@ const NOTICES = [
   ['user changed 审批通报丢掉', 'The user changed the approval policy from "ask the user for approval" to "never ask the user for approval".'],
   ['重复工具调用通报丢掉', 'You are repeating the exact same tool call with identical arguments. Do not do that again.'],
   // 2026-11-18：派子代理的任务书（整条 1000+ 字，没有一句人话）
-  ['子代理任务书丢掉', '你是一个「切事」子代理。工作目录：D:\\deepseek_local\\plugins\\dsh-consciousness-v6\n\n第一步：先读规则文件，严格照做。'],
-  ['调研子代理任务书丢掉', '你是本会话的团队成员，负责一个只读调研任务。工作区：D:\\deepseek_local\\plugins。'],
+  ['子代理任务书丢掉', '你是一个「切事」子代理。工作目录：D:\\deepseek_local\\plugins\\dsh-consciousness-v6\n\n第一步：先读规则文件，严格照做。'], // check-paths:allow 夹具
+  ['调研子代理任务书丢掉', '你是本会话的团队成员，负责一个只读调研任务。工作区：D:\\deepseek_local\\plugins。'], // check-paths:allow 夹具
 ]
 for (const [name, text] of NOTICES) {
   check(name, cleanUserText(text) === '', cleanUserText(text))
@@ -75,7 +75,7 @@ for (const h of HUMAN) check('人话原样保留：' + h.slice(0, 14), cleanUser
 // 只有运行环境样板：丢掉
 const RUNTIME = [
   'Current runtime context. This snapshot supersedes earlier runtime-context snapshots.',
-  'Current working directory: "C:\\Users\\ygys1\\Desktop\\ds".',
+  'Current working directory: "C:\\Users\\ygys1\\Desktop\\ds".', // check-paths:allow 夹具
   'Browser time zone for this request: Asia/Shanghai.',
   'Elapsed since the preceding model-visible message: 30s.',
 ].join('\n')
@@ -83,7 +83,7 @@ check('纯运行环境样板丢掉', cleanUserText(RUNTIME) === '', cleanUserTex
 
 // 样板 + 人话混在一条：只留人话
 const RUNTIME_AND_HUMAN = [
-  'Current working directory: "C:\\Users\\ygys1\\Desktop\\ds".',
+  'Current working directory: "C:\\Users\\ygys1\\Desktop\\ds".', // check-paths:allow 夹具
   'Browser time zone for this request: Asia/Shanghai.',
   '先等等，你说的是哪个？',
 ].join('\n')
@@ -126,7 +126,7 @@ check('Delegate 深度通报丢掉', cleanUserText('Delegation depth for `subage
 check('Delegate 多行委派说明整条丢掉', looksLikeRuntimeNoise('Delegation depth for `subagent_fork`: current 1, maximum 1, remaining levels 0. Do not call `subagent_fork` at this depth.\n\nYou are a delegated subagent: your permission scope was fixed when you were started.') === true)
 check('判定器任务书丢掉', cleanUserText('你是一个判定器，只做一件事：判断两条记忆之间是什么关系。不要解释过程。') === '')
 check('判定器任务书读口也剔', cutNoise('你是一个判定器，只做一件事：判断两条记忆之间是什么关系。') === true)
-check('只读审阅员任务书丢掉', cleanUserText('你是只读审阅员。工作目录 D:\\deepseek_local\\plugins。任务：审阅计划与最近改动。') === '')
+check('只读审阅员任务书丢掉', cleanUserText('你是只读审阅员。工作目录 D:\\deepseek_local\\plugins。任务：审阅计划与最近改动。') === '') // check-paths:allow 夹具
 
 console.log(`\n通过 ${pass} / ${pass + fail}`)
 if (fail) process.exitCode = 1

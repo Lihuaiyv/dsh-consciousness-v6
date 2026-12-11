@@ -1,4 +1,5 @@
 import { now } from './db.js'
+import { flagValue } from './modules/switch_read.js'
 import { createModel } from './model.js'
 import { bootstrapAlgos } from './algo/index.js'
 
@@ -339,6 +340,43 @@ export const PARAMS = {
   // off = 抽取（ingest）不跑、每轮原话不进 memory_items、judge/gate 连影子也不判。
   // 要恢复旧行为：改成 on（或在实例参数里覆盖）。
   'memory.legacy.fact': ['C4', 'off'],
+  // W7 事实候选影子（2026-12-10，地基 §11）：off = 夜间整步跳过、不写 flags、不调模型。
+  'memory.facts.candidate.shadow': ['C4', 'off'],
+  'memory.facts.candidate.samples': ['C4', 1],
+  'memory.facts.candidate.daily_max': ['C4', 20],
+  'memory.facts.candidate.maxchars': ['C4', 6000],
+  'memory.facts.candidate.retain_days': ['C4', 7],
+  // 动机四层。off 夜里不切；shadow / on 都写库，不因为这一档进聊天。
+  // 目录默认 off。flags 里若已有合法档、这个代理还没在设置里改过，页面和夜里都认 flags。
+  // 设置保存过之后以设置为准。
+  'motive.four': ['C4', 'off'],
+  // 聊天里出不出「这一阵」。off 不出；on 才出（点到，或夜里新枝/封口，一天一根枝一次）。
+  'motive.four.read': ['C4', 'off'],
+  // off 一行；on 拆成「现在 / 往上」两行。
+  'motive.read.twoLine': ['C4', 'off'],
+  // off 不查、照写；shadow 照写，账上记对不上的条数；on 对不上的叶子不写。
+  'motive.anchor.check': ['C4', 'shadow'],
+  // 多父加边还没做。设置页不显示；接口拒绝修改，避免当成已经生效。
+  'motive.multiparent': ['C4', 'off'],
+  // 事实进提示词要 v2=on。自标夜里写入看 promote，不看这一键。
+  'memory.facts.v2': ['C4', 'off'],
+  'memory.facts.explicit': ['C4', 'off'],
+  // 自标事实：shadow = 聊天当时只把 mark_fact 记进 flags，不写记忆；off = 工具直接拒。
+  // 夜里会不会写进事实库，只看下面 promote，不看这一键。
+  'memory.facts.selfmark': ['C4', 'shadow'],
+  // 自标/判账 flags 保留天数（默认 7，和候选影子一致）。
+  'memory.facts.selfmark.retain_days': ['C4', 7],
+  // 自标升格：off 不写；dry 只把计划记进 flags；on 夜里把判成 keep 的写进 fact_struct。默认 on（12-11 定的完整接）。
+  'memory.facts.selfmark.promote': ['C4', 'on'],
+  // 读口权重（2026-12-11）：off=旧顺序；shadow=只记「按 quality 会选谁」不改注入；on=quality DESC + 下限。
+  'memory.facts.quality.read': ['C4', 'shadow'],
+  // 读口下限（on 时进副句的最低分；两组自标对分后 0.5 比 0.6 稳）。
+  'memory.facts.quality.min': ['C4', 0.5],
+  'memory.facts.time.approx_max': ['C4', 0.3],
+  // 事实被注入时记一次命中（A-MEM 的 retrieval_count；只写计数，不改内容）。默认关。
+  'memory.facts.touch': ['C4', 'off'],
+  // 允许自动改状态的关系白名单（只认 supersede/refine；conflict 永远不进来）。
+  'memory.facts.auto': ['C4', 'supersede'],
   'memory.judge.enable': ['C4', 'off'],
   // 判定形态：pair = v1 四档配对；pick = v3 有界指认（从候选里选被否定的）。
   'memory.judge.mode': ['C4', 'pair'],
@@ -770,6 +808,9 @@ export function getParam(db, aid, key) {
     const row = db.prepare('SELECT value FROM agent_params WHERE agent_id=? AND key=?').get(aid, key)
     if (row) return parseStored(row.value, spec[1])
   } catch { /* 表未建时回落默认 */ }
+  // 没在设置里写过：动机这几档若 flags 里有旧值，页面要显示正在跑的那一档，不能显示目录默认。
+  const legacy = flagValue(db, key)
+  if (legacy !== undefined) return legacy
   return spec[1]
 }
 
@@ -809,6 +850,22 @@ export function paramsList(db, aid) {
   }))
 }
 
+/** 设置页能改的档。不在表里的值直接拒绝，避免写成一个谁都不认的词。 */
+const SWITCH_ENUM = {
+  'motive.four': ['off', 'shadow', 'on'],
+  'motive.four.read': ['off', 'on'],
+  'motive.read.twoLine': ['off', 'on'],
+  'motive.anchor.check': ['off', 'shadow', 'on'],
+  'memory.facts.v2': ['off', 'on'],
+  'memory.facts.explicit': ['off', 'on'],
+  'memory.facts.selfmark': ['off', 'shadow', 'on'],
+  'memory.facts.selfmark.promote': ['off', 'dry', 'on'],
+  'memory.facts.candidate.shadow': ['off', 'on'],
+  'memory.facts.quality.read': ['off', 'shadow', 'on'],
+  'memory.facts.touch': ['off', 'on'],
+  'memory.judge.enable': ['off', 'shadow', 'on'],
+}
+
 export function setParam(db, aid, key, body) {
   active(db, aid)
   if (!PARAMS[key]) err(404, 'NOT_FOUND', '参数不存在')
@@ -824,6 +881,13 @@ export function setParam(db, aid, key, body) {
   }
   if (key === 'affect.engine.shadow.topic' && !['host', 'local'].includes(String(val))) {
     err(400, 'INVALID_ARGUMENT', 'affect.engine.shadow.topic 只能是 host / local')
+  }
+  if (key === 'motive.multiparent') {
+    err(400, 'INVALID_ARGUMENT', '多父还没接线，这个开关不生效，所以不能改')
+  }
+  const switchEnum = SWITCH_ENUM[key]
+  if (switchEnum && !switchEnum.includes(String(val))) {
+    err(400, 'INVALID_ARGUMENT', key + ' 只能是 ' + switchEnum.join(' / '))
   }
   if (level === 'C0') err(409, 'GUARDRAIL', 'C0 参数只能由人离线修改', { level })
   if (level === 'C3' || level === 'C1' || level === 'C2') {

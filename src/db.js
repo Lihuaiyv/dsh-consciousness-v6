@@ -96,6 +96,35 @@ CREATE TABLE IF NOT EXISTS memory_provenance(
   via TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_mem_prov_agent ON memory_provenance(agent_id, speaker);
 
+-- 事实条目的结构层（W8，2026-12-10）：地基文档 §4。
+-- 为什么单独一张：memory_items 已定型（AGENTS 只加列），而事实要 (主体,谓词,值)+双时间；
+-- 与 memory_items 一对一，memory_id 指回去；旧条不迁、只对新写入负责。
+CREATE TABLE IF NOT EXISTS fact_struct(
+  memory_id TEXT PRIMARY KEY,
+  subject TEXT NOT NULL, subject_key TEXT NOT NULL,
+  predicate TEXT NOT NULL,
+  value TEXT NOT NULL, value_key TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  polarity TEXT NOT NULL DEFAULT '+',
+  valid_from TEXT, valid_to TEXT, recorded_at TEXT NOT NULL,
+  approx INTEGER NOT NULL DEFAULT 0, entity_id TEXT,
+  -- 2026-12-10（Graphiti 四轴）：系统何时把它标失效（transaction time），
+  -- 与 valid_to（事实何时不再为真）分开；老库走下面的 ALTER 补列。
+  expired_at TEXT,
+  -- 未来时（「明天 8 点」）：只当提醒，不当现状；注入默认不出。
+  future INTEGER NOT NULL DEFAULT 0,
+  -- 2026-12-11（读口权重）：过的是哪扇门 + 「像事实」的确定性分数 + 分项解释。
+  channel TEXT, quality REAL NOT NULL DEFAULT 0, quality_features TEXT);
+CREATE INDEX IF NOT EXISTS idx_fact_subject ON fact_struct(subject_key, predicate);
+
+-- 事实的出处（W8）：一条事实对多条碎片，每行带逐字 quote。
+-- (fragment_id) 索引是给 HIDE 级联与补账反查用的，不是装饰。
+CREATE TABLE IF NOT EXISTS memory_support(
+  memory_id TEXT NOT NULL, fragment_id TEXT NOT NULL,
+  quote TEXT NOT NULL, via TEXT NOT NULL,
+  PRIMARY KEY(memory_id, fragment_id, quote));
+CREATE INDEX IF NOT EXISTS idx_support_frag ON memory_support(fragment_id);
+
 CREATE TABLE IF NOT EXISTS journal(
   seq INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT NOT NULL, turn_id TEXT,
   op TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'intent',
@@ -745,6 +774,17 @@ export function localDay(d = new Date()) {
   return x.getFullYear() + '-' + p(x.getMonth() + 1) + '-' + p(x.getDate())
 }
 
+/**
+ * 本地日历日，按 hour 点切（2026-12-11：自标事实和夜巡共用 04:00 日界）。
+ * hour=4 时，00:00–03:59 算前一天，04:00 起算当天。
+ */
+export function localDayAt(d = new Date(), hour = 0) {
+  const x = d instanceof Date ? new Date(d.getTime()) : new Date(d)
+  if (!Number.isFinite(x.getTime())) return localDay(new Date())
+  if (x.getHours() < Number(hour) || 0) x.setDate(x.getDate() - 1)
+  return localDay(x)
+}
+
 /** ISO / Date → 本地日历日。 */
 export function dayKey(isoOrDate) {
   if (isoOrDate == null || isoOrDate === '') return localDay(new Date())
@@ -1129,10 +1169,22 @@ try { db.exec('CREATE INDEX IF NOT EXISTS idx_event_agent ON events(agent_id, cr
     // 出生那一刻自己写下的 feel（affect_feel.id）。只挂 id，不复制正文：
     // 查记忆时顺着这里能翻到当时那句话，feel 本身仍然是独立的一条。
     ['feel_id', 'TEXT'],
+    // 2026-12-10（W7 清单）：事实的类（profile/preference/boundary/project/behavior/world）。
+    // 只加列，不改语义；旧行留 NULL，由 fact_struct 兜新写入。
+    ['kind', 'TEXT'],
   ]) {
     try { db.exec(`ALTER TABLE memory_items ADD COLUMN ${col} ${spec}`) } catch { /* 已存在 */ }
   }
-  // 旧 core/deep 分区标签下线：数据已无任何读取方，旧库直接把列摘掉（新库没有这列，失败即忽略）。
+  try { db.exec('ALTER TABLE memory_items ADD COLUMN kind TEXT') } catch { /* 已存在 */ }
+  try { db.exec('ALTER TABLE fact_struct ADD COLUMN expired_at TEXT') } catch { /* 已存在或表还没建 */ }
+  try { db.exec('ALTER TABLE fact_struct ADD COLUMN future INTEGER NOT NULL DEFAULT 0') } catch { /* 已存在或表还没建 */ }
+  try { db.exec('ALTER TABLE fact_struct ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0') } catch { /* 已存在或表还没建 */ }
+  try { db.exec('ALTER TABLE fact_struct ADD COLUMN entity_type TEXT') } catch { /* 已存在或表还没建 */ }
+  try { db.exec('ALTER TABLE fact_struct ADD COLUMN entity_key TEXT') } catch { /* 已存在或表还没建 */ }
+  // 2026-12-11（读口权重）：门、分、分项解释；老库补列。
+  try { db.exec('ALTER TABLE fact_struct ADD COLUMN channel TEXT') } catch { /* 已存在或表还没建 */ }
+  try { db.exec('ALTER TABLE fact_struct ADD COLUMN quality REAL NOT NULL DEFAULT 0') } catch { /* 已存在或表还没建 */ }
+  try { db.exec('ALTER TABLE fact_struct ADD COLUMN quality_features TEXT') } catch { /* 已存在或表还没建 */ }
   try { db.exec('ALTER TABLE forgotten_turn ADD COLUMN approx INTEGER NOT NULL DEFAULT 0') } catch { /* 已存在或表还没建 */ }
   try { db.exec("ALTER TABLE forgotten_turn ADD COLUMN actor TEXT NOT NULL DEFAULT 'user'") } catch { /* 已存在 */ }
   try { db.exec('ALTER TABLE forgotten_turn ADD COLUMN undone_at TEXT') } catch { /* 已存在 */ }
